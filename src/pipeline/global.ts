@@ -150,6 +150,7 @@ export async function runGlobalDream(deps: { store: MemoryStore; llm: LlmLike; m
     record.progress = record.status
     if (!signal.aborted) record.error = error instanceof Error ? error.message : String(error)
   }
+  Object.assign(record, model.describe())
   await store.saveDream(record)
   return record
 }

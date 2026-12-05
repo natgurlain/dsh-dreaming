@@ -79,6 +79,17 @@ export type DreamStatus = 'pending' | 'running' | 'completed' | 'failed' | 'canc
 export type DreamOutcome = 'applied' | 'discarded'
 
 /** One dream, as recorded in `dreams/<id>/dream.json`. */
+/** Tokens a dream's model calls used, summed over the usage each call reported. */
+export interface TokenUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  /** Part of outputTokens. */
+  reasoningTokens: number
+  totalTokens: number
+}
+
 export interface DreamRecord {
   id: string
   store: StoreRef
@@ -98,6 +109,10 @@ export interface DreamRecord {
   /** The version an applied dream became. */
   appliedVersion?: number
   stats?: DreamStats
+  /** The model the dream called. */
+  model?: { provider: string; model: string }
+  /** Tokens its calls used, when the provider reported them. */
+  usage?: TokenUsage
 }
 
 /** Counts reported for a finished dream. */

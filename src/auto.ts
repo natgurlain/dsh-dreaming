@@ -246,7 +246,10 @@ export class AutoDreamer {
     const applied = dreams.filter((dream) => dream.applied !== undefined)
     const sessionsRead = dreams.reduce((sum, dream) => sum + dream.record.sessions.length, 0)
     const calls = dreams.reduce((sum, dream) => sum + (dream.record.stats?.llmCalls ?? 0), 0)
-    lines.push(`Read ${sessionsRead} session${sessionsRead === 1 ? '' : 's'} across ${dreams.length} store${dreams.length === 1 ? '' : 's'}; updated memory for ${applied.length}. ${calls} model calls; finished ${finishedAt.slice(11, 16)} UTC.`, '')
+    const tokens = dreams.reduce((sum, dream) => sum + (dream.record.usage?.totalTokens ?? 0), 0)
+    const models = [...new Set(dreams.flatMap((dream) => dream.record.model === undefined ? [] : [`${dream.record.model.provider}/${dream.record.model.model}`]))]
+    const used = [tokens > 0 ? `${formatTokens(tokens)} tokens` : '', models.length > 0 ? `on ${models.join(', ')}` : ''].filter((part) => part !== '').join(' ')
+    lines.push(`Read ${sessionsRead} session${sessionsRead === 1 ? '' : 's'} across ${dreams.length} store${dreams.length === 1 ? '' : 's'}; updated memory for ${applied.length}. ${calls} model calls${used === '' ? '' : ` (${used})`}; finished ${finishedAt.slice(11, 16)} UTC.`, '')
     if (failed > 0) lines.push(`${failed} failed; the next try is at ${nextRunAt.slice(11, 16)} UTC. Sessions in a failed workspace are read again then.`, '')
     lines.push('Undo any of these with `/dream rollback` in that workspace (`/dream rollback global` for global memory).', '')
     for (const dream of dreams) {
@@ -256,4 +259,11 @@ export class AutoDreamer {
     }
     return `${lines.join('\n').trimEnd()}\n`
   }
+}
+
+/** 1234 -> 1.23k, 4560000 -> 4.56M. */
+export function formatTokens(n: number): string {
+  if (n < 1000) return String(n)
+  const [value, unit] = n < 1e6 ? [n / 1e3, 'k'] : n < 1e9 ? [n / 1e6, 'M'] : [n / 1e9, 'B']
+  return `${value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)}${unit}`
 }

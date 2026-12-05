@@ -63,6 +63,19 @@ async function dream(sessions: FakeSessions, llm: FakeLlm, request = {}, signal 
 }
 
 describe('a dream', () => {
+  it('records its model and the tokens its calls used', async () => {
+    const llm = new FakeLlm(plausible)
+    llm.usage = { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 3000, reasoningTokens: 50, totalTokens: 4200 }
+    const record = await dream(fixtures(), llm)
+    expect(record.model).toEqual({ provider: 'p', model: 'm' })
+    expect(record.usage).toEqual({ inputTokens: 1000 * llm.calls.length, outputTokens: 200 * llm.calls.length, cacheReadTokens: 3000 * llm.calls.length, cacheWriteTokens: 0, reasoningTokens: 50 * llm.calls.length, totalTokens: 4200 * llm.calls.length })
+    expect((await store.readDream(record.id))?.usage?.totalTokens).toBe(4200 * llm.calls.length)
+
+    const quiet = await dream(fixtures(), new FakeLlm(plausible))
+    expect(quiet.model).toEqual({ provider: 'p', model: 'm' })
+    expect(quiet.usage).toBeUndefined()
+  })
+
   it('stages notes from this workspace without touching the store', async () => {
     const llm = new FakeLlm(plausible)
     const record = await dream(fixtures(), llm)

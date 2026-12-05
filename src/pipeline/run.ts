@@ -142,6 +142,7 @@ export async function runDream(deps: DreamDeps, record: DreamRecord, request: Dr
   if (model.retries > 0) stats.retries = model.retries
   stats.rejectedOps = rejections.length
   record.stats = stats
+  Object.assign(record, model.describe())
   await store.saveDream(record)
   return record
 

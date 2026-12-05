@@ -166,3 +166,19 @@ describe('memory written under older rules', () => {
     expect(llm.calls).toHaveLength(0)
   })
 })
+
+describe('readText', () => {
+  it('reports the last usage chunk, also when the call fails', async () => {
+    const { readText } = await import('../src/llm.ts')
+    async function* stream(kind: string) {
+      yield { type: 'usage', usage: { inputTokens: 1 } }
+      yield { type: 'text-delta', text: 'x' }
+      yield { type: 'usage', usage: { inputTokens: 5, outputTokens: 2 } }
+      yield { type: 'finish', reason: { kind } }
+    }
+    const seen: unknown[] = []
+    expect(await readText(stream('stop'), (usage) => seen.push(usage))).toBe('x')
+    await expect(readText(stream('error'), (usage) => seen.push(usage))).rejects.toThrow(/ended with error/)
+    expect(seen).toEqual([{ inputTokens: 5, outputTokens: 2 }, { inputTokens: 5, outputTokens: 2 }])
+  })
+})

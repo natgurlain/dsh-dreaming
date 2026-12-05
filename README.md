@@ -155,6 +155,7 @@ Dreams read transcripts that may contain hostile web pages, so the model only pr
 | **It stays out of your way** | Automatic dreams wait for 20 idle minutes, pause between workspaces if you start working, and `/dream now` returns at once. |
 | **Busy models are retried** | A 503, 429, 5xx, timeout or network error is retried after 10, 30 and 90 s; a workspace that still fails is tried again in an hour. |
 | **Budgets are hard** | 60 model calls, about 400k input tokens and 30 minutes per dream by default. A dream that runs out stages what it has and says so. |
+| **You see what it used** | Each dream records the model it called and the tokens the provider reported, and the report's first line sums them. [dsh-token-usage](https://github.com/natgurlain/dsh-token-usage) counts them next to your sessions. |
 | **Applying is safe** | Versions are immutable and the last 20 are kept. Apply refuses when memory changed after the dream started. |
 
 Memory lives in `~/.dsh/dreaming`, with directories created 0700 and files 0600.

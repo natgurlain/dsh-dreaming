@@ -9,6 +9,8 @@
  */
 
 /** The slice of DSH's LLM service used here. */
+import type { TokenUsage } from './types.ts'
+
 export interface LlmLike {
   stream(options: {
     provider: string
@@ -44,13 +46,23 @@ export class BudgetExceeded extends Error {
   }
 }
 
-/** Collect text deltas; fail on tool calls or an abnormal finish. */
-export async function readText(stream: AsyncIterable<unknown>): Promise<string> {
+/** Collect text deltas; fail on tool calls or an abnormal finish. `onUsage` gets the call's last usage report, also when it fails. */
+export async function readText(stream: AsyncIterable<unknown>, onUsage?: (usage: unknown) => void): Promise<string> {
+  let usage: unknown
+  try {
+    return await collect(stream, (value) => { usage = value })
+  } finally {
+    if (usage !== undefined) onUsage?.(usage)
+  }
+}
+
+async function collect(stream: AsyncIterable<unknown>, onUsage: (usage: unknown) => void): Promise<string> {
   let text = ''
   let finished = false
   for await (const raw of stream) {
-    const chunk = raw as { type?: unknown; text?: unknown; reason?: { kind?: unknown; failure?: { message?: unknown } } }
-    if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+    const chunk = raw as { type?: unknown; text?: unknown; usage?: unknown; reason?: { kind?: unknown; failure?: { message?: unknown } } }
+    if (chunk.type === 'usage' && typeof chunk.usage === 'object' && chunk.usage !== null) onUsage(chunk.usage)
+    else if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
     else if (chunk.type === 'tool-call-delta') throw new Error('the dream model tried to call a tool')
     else if (chunk.type === 'finish') {
       finished = true
@@ -62,6 +74,27 @@ export async function readText(stream: AsyncIterable<unknown>): Promise<string> 
   }
   if (!finished) throw new Error('the dream model stream ended without a finish')
   return text
+}
+
+const count = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+
+export function emptyUsage(): TokenUsage {
+  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, totalTokens: 0 }
+}
+
+/** Add one call's reported usage (DSH's usage chunk shape) to a running sum. */
+export function addUsage(sum: TokenUsage, raw: unknown): void {
+  const usage = (raw ?? {}) as Record<string, unknown>
+  const input = count(usage.inputTokens)
+  const output = count(usage.outputTokens)
+  const cacheRead = count(usage.cacheReadTokens)
+  const cacheWrite = count(usage.cacheWriteTokens)
+  sum.inputTokens += input
+  sum.outputTokens += output
+  sum.cacheReadTokens += cacheRead
+  sum.cacheWriteTokens += cacheWrite
+  sum.reasoningTokens += Math.min(count(usage.reasoningTokens), output)
+  sum.totalTokens += Math.max(count(usage.totalTokens), input + output + cacheRead + cacheWrite)
 }
 
 /** Pull the first JSON object out of a reply (tolerates code fences and prose). */
@@ -101,6 +134,8 @@ export class DreamModel {
   inputChars = 0
   /** Temporary errors that were retried. */
   retries = 0
+  /** Tokens used so far, retried and failed calls included. */
+  readonly usage: TokenUsage = emptyUsage()
 
   constructor(
     private readonly llm: LlmLike,
@@ -134,7 +169,7 @@ export class DreamModel {
           temperature: 0,
           signal,
           purpose: 'dreaming',
-        }))
+        }), (usage) => { addUsage(this.usage, usage) })
       } catch (error) {
         const delay = this.retryDelaysMs[attempt]
         if (this.signal.aborted || delay === undefined || !isTransient(error) || Date.now() + delay >= this.budget.deadline) throw error
@@ -142,6 +177,11 @@ export class DreamModel {
         await sleep(delay, this.signal)
       }
     }
+  }
+
+  /** The model and what it used, for the dream record. */
+  describe(): { model: { provider: string; model: string }; usage?: TokenUsage } {
+    return { model: { provider: this.choice.provider, model: this.choice.model }, ...(this.usage.totalTokens > 0 ? { usage: { ...this.usage } } : {}) }
   }
 
   /** Ask for JSON, validate with `parse`, retry once with the error shown. */

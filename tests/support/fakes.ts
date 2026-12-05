@@ -21,6 +21,8 @@ const NEUTRAL: Partial<Record<Pass, unknown>> = { tidy: { ops: [] }, skills: { s
 /** A model that answers each pass with a handler, and counts calls. */
 export class FakeLlm implements LlmLike {
   calls: Array<{ pass: Pass; user: string }> = []
+  /** A usage chunk to report with every call, like a provider that reports tokens. */
+  usage: Record<string, number> | undefined
 
   /** `answer` handles the main passes; `extra` the tidy, skill and global passes (neutral by default). */
   constructor(private readonly answer: (pass: Pass, user: string) => unknown, private readonly extra?: (pass: Pass, user: string) => unknown) {}
@@ -33,6 +35,7 @@ export class FakeLlm implements LlmLike {
     options.signal?.throwIfAborted()
     const value = pass in NEUTRAL ? this.extra?.(pass, user) ?? NEUTRAL[pass] : this.answer(pass, user)
     yield { type: 'text-delta', text: typeof value === 'string' ? value : JSON.stringify(value) }
+    if (this.usage !== undefined) yield { type: 'usage', usage: this.usage }
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 
