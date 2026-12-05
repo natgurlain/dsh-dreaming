@@ -41,6 +41,9 @@ describe('the plugin', () => {
     expect(config.auto).toEqual({ enabled: false, intervalHours: 24, apply: true, startDelayMinutes: 10, retryAfterMinutes: 60, idleMinutes: 20, global: true, notify: true })
     expect(config.import).toEqual({ claudeCode: false, codex: false, days: 14 })
     await plugin.apply(fake.ctx as never, config)
+    // A second DSH process on the same memory (another profile, or dsh-remote's copy on a host).
+    const other = fakeContext({ sessionQuery: new FakeSessions([]) })
+    await plugin.apply(other.ctx as never, config)
     expect([...fake.tools.keys()].sort()).toEqual(['dream_diff', 'dream_report', 'dream_run', 'dream_status', 'memory_read', 'memory_search'])
 
     const exec = { agent: { id: 's-now', session: { header: { cwd: '/w' } } } }
@@ -57,6 +60,9 @@ describe('the plugin', () => {
     expect(fake.context()({ agent: { session: { header: { cwd: '/w' } } } })).toBe('')
     expect((await fake.command()({ rawInput: `apply ${id}`, ...agent })).text).toContain('is now v1')
     expect(fake.context()({ agent: { session: { header: { cwd: '/w' } } } })).toContain('Write commit messages in the imperative.')
+    // The other process follows the memory on disk.
+    for (let i = 0; i < 300 && !other.context()({ agent: { session: { header: { cwd: '/w' } } } }).includes('imperative'); i++) await new Promise((r) => setTimeout(r, 10))
+    expect(other.context()({ agent: { session: { header: { cwd: '/w' } } } })).toContain('Write commit messages in the imperative.')
     expect(fake.context()({ agent: { session: { header: { cwd: '/w', origin: 'subagent' } } } })).toBe('')
     expect(fake.context()({})).toBe('')
 
@@ -65,6 +71,7 @@ describe('the plugin', () => {
     expect(fake.context()({ agent: { session: { header: { cwd: '/w' } } } })).toBe('')
     expect((await fake.command()({ rawInput: 'bogus', ...agent })).kind).toBe('error')
     expect(storeFor('/w').key).toMatch(/^ws-[0-9a-f]{12}$/)
+    for (const dispose of [...fake.disposers, ...other.disposers]) dispose()
   })
 
   it('ships a patch and manifest DSH can load', async () => {

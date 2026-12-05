@@ -22,6 +22,7 @@ import { isLlmLike, type ModelChoice } from './llm.ts'
 import { MemoryStore } from './store.ts'
 import { registerTools } from './tools.ts'
 import { lastActivity, notifyDesktop, registerSkillProvider, type SkillsServiceLike } from './host.ts'
+import { followStores } from './follow.ts'
 import { CombinedSessions, TranscriptSessions } from './import.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -104,7 +105,8 @@ function parseModel(value: string | undefined): ModelChoice | undefined {
 }
 
 export async function apply(ctx: Context, config: ResolvedConfig): Promise<void> {
-  const store = new MemoryStore(config.root ?? dshHomePath('dreaming'))
+  const root = config.root ?? dshHomePath('dreaming')
+  const store = new MemoryStore(root)
   const configured = parseModel(config.model)
   const dshSessions = (): SessionQueryLike | undefined => ctx.get('sessionQuery' as never) as SessionQueryLike | undefined
   const imported = config.import.claudeCode || config.import.codex
@@ -146,6 +148,10 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
   })
   await dreamer.init()
   ctx.effect(() => () => { void dreamer.stop() }, 'dreaming: running dreams')
+  // Another process may write this memory (another profile, or dsh-remote's copy on an SSH host).
+  ctx.effect(() => followStores(root, (key) => dreamer.refresh(key), (message) => {
+    try { ctx.logger('dreaming').warn(message) } catch { console.warn(`[dreaming] ${message}`) }
+  }), 'dreaming: memory on disk')
 
   const auto = new AutoDreamer(dreamer, store, sessions, {
     enabled: config.auto.enabled,
