@@ -24,7 +24,7 @@ function fakeContext(services: Record<string, unknown>) {
 beforeEach(() => ev.reset())
 
 describe('the plugin', () => {
-  it('mounts tools, the /dream command and the memory context, and runs a full review cycle', async () => {
+  it('mounts tools, the /dream command and the memory context, and runs a full review cycle', { timeout: 60_000 }, async () => {
     const root = await tempRoot()
     const sessions = new FakeSessions([
       session('s-now', '/w', 9, [ev.user('current conversation')]),
@@ -60,8 +60,8 @@ describe('the plugin', () => {
     expect(fake.context()({ agent: { session: { header: { cwd: '/w' } } } })).toBe('')
     expect((await fake.command()({ rawInput: `apply ${id}`, ...agent })).text).toContain('is now v1')
     expect(fake.context()({ agent: { session: { header: { cwd: '/w' } } } })).toContain('Write commit messages in the imperative.')
-    // The other process follows the memory on disk.
-    for (let i = 0; i < 300 && !other.context()({ agent: { session: { header: { cwd: '/w' } } } }).includes('imperative'); i++) await new Promise((r) => setTimeout(r, 10))
+    // The other process follows the memory on disk: at the latest with its regular check, when the change notice is lost.
+    for (let i = 0; i < 2_500 && !other.context()({ agent: { session: { header: { cwd: '/w' } } } }).includes('imperative'); i++) await new Promise((r) => setTimeout(r, 10))
     expect(other.context()({ agent: { session: { header: { cwd: '/w' } } } })).toContain('Write commit messages in the imperative.')
     expect(fake.context()({ agent: { session: { header: { cwd: '/w', origin: 'subagent' } } } })).toBe('')
     expect(fake.context()({})).toBe('')
