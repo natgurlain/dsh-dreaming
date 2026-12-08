@@ -97,17 +97,43 @@ export function addUsage(sum: TokenUsage, raw: unknown): void {
   sum.totalTokens += Math.max(count(usage.totalTokens), input + output + cacheRead + cacheWrite)
 }
 
-/** Pull the first JSON object out of a reply (tolerates code fences and prose). */
-export function extractJson(text: string): unknown {
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text)
-  const body = (fenced?.[1] ?? text).trim()
-  const start = body.indexOf('{')
-  const end = body.lastIndexOf('}')
-  if (start === -1 || end <= start) throw new Error('no JSON object in the reply')
-  return JSON.parse(body.slice(start, end + 1))
+/** Where the object opening at `start` closes, skipping braces inside strings; -1 when it never does. */
+function objectEnd(text: string, start: number): number {
+  let depth = 0
+  let quoted = false
+  for (let i = start; i < text.length; i += 1) {
+    const char = text[i]
+    if (quoted) {
+      if (char === '\\') i += 1
+      else if (char === '"') quoted = false
+    } else if (char === '"') quoted = true
+    else if (char === '{') depth += 1
+    else if (char === '}' && --depth === 0) return i
+  }
+  return -1
 }
 
-/** Calls the model within one dream's budget. */
+/**
+ * Pull the first JSON object out of a reply. Tolerates prose and code fences
+ * around it; fences inside its strings (a skill's commands) belong to it.
+ */
+export function extractJson(text: string): unknown {
+  let problem: unknown
+  for (let start = text.indexOf('{'); start !== -1; start = text.indexOf('{', start + 1)) {
+    const end = objectEnd(text, start)
+    if (end === -1) { problem ??= new Error('the JSON object in the reply is not complete'); continue }
+    try {
+      const value = JSON.parse(text.slice(start, end + 1)) as object
+      if (Object.keys(value).length > 0) return value
+    } catch (error) {
+      problem ??= error
+      // Inside a broken object, a part that parses is not the answer.
+      start = end
+    }
+  }
+  throw problem ?? new Error('no JSON object in the reply')
+}
+
 /** Waits before retrying a temporary model error: about 2.5 minutes in all. */
 export const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [10_000, 30_000, 90_000]
 
@@ -129,6 +155,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+/** Calls the model within one dream's budget. */
 export class DreamModel {
   calls = 0
   inputChars = 0
