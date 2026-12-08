@@ -111,7 +111,7 @@ export function extractJson(text: string): unknown {
 /** Waits before retrying a temporary model error: about 2.5 minutes in all. */
 export const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [10_000, 30_000, 90_000]
 
-const TRANSIENT = /\b(408|425|429|500|502|503|504|529)\b|unavailable|overloaded|loading model|rate.?limit|too many requests|timed? ?out|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|network/i
+const TRANSIENT = /\b(408|425|429|500|502|503|504|529)\b|unavailable|overloaded|loading model|rate.?limit|too many requests|timed? ?out|timeout|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up|connection error|fetch failed|network/i
 
 /** Whether a model error is worth retrying: busy, loading, rate-limited, or the network. */
 export function isTransient(error: unknown): boolean {
