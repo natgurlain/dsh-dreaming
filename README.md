@@ -10,7 +10,7 @@ Once a day a dream reads your new sessions and turns them into reviewed, version
 [![npm](https://img.shields.io/npm/v/%40natgurlain%2Fdsh-dreaming?label=npm)](https://www.npmjs.com/package/@natgurlain/dsh-dreaming)
 [![CI](https://github.com/natgurlain/dsh-dreaming/actions/workflows/ci.yml/badge.svg)](https://github.com/natgurlain/dsh-dreaming/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.1%2B-success)
+![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.1%20to%200.2.3--alpha.4-success)
 
 [Quick start](#quick-start) · [How a dream works](#how-a-dream-works) · [Commands](#commands) · [Safety](#safety) · [Configuration](#configuration)
 
@@ -233,6 +233,7 @@ Releases: bump `package.json`, push a `vX.Y.Z` tag, and the release workflow tes
 | <img src="https://github.com/natgurlain/dsh-remote/blob/main/icon.svg?raw=true" width="36" alt=""> | [**dsh-remote**](https://github.com/natgurlain/dsh-remote) | Work on a remote machine over SSH; keys and models stay local |
 | <img src="https://github.com/natgurlain/dsh-free-web-search/blob/main/icon.svg?raw=true" width="36" alt=""> | [**dsh-free-web-search**](https://github.com/natgurlain/dsh-free-web-search) | `web_search` without paying for a search API |
 | <img src="https://github.com/natgurlain/dsh-token-usage/blob/main/icon.svg?raw=true" width="36" alt=""> | [**dsh-token-usage**](https://github.com/natgurlain/dsh-token-usage) | Tokens by day, model, project and session, with a chart in Settings |
+| <img src="https://github.com/natgurlain/dsh-self-context/blob/main/icon.svg?raw=true" width="36" alt=""> | [**dsh-self-context**](https://github.com/natgurlain/dsh-self-context) | The agent keeps a working graph and folds finished steps, so long tasks fit in context |
 
 ## License
 
