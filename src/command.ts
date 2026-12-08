@@ -13,10 +13,14 @@
  * /dream memory [global]       what every session currently loads
  * /dream report                the latest automatic dream report
  * /dream now                   run the automatic dream now
- * /dream skills                skills drafted for this workspace
+ * /dream learn [focus…]        make a skill from this conversation
+ * /dream skills                the skills of this workspace
  * /dream skills show <name>    read a skill
- * /dream skills approve <name> let sessions use it
- * /dream skills reject <name>  drop it (it is not drafted again)
+ * /dream skills undo <name>    take back its last improvement, or the skill itself
+ * /dream skills restore <name> bring an archived skill back
+ * /dream skills pin <name>     never archive it (unpin: undo that)
+ * /dream skills approve <name> use a skill that waits or was rejected, and improve it again
+ * /dream skills reject <name>  stop using it (it is not drafted again)
  * ```
  *
  * @module @natgurlain/dsh-dreaming/command
@@ -25,9 +29,15 @@
 import type { AutoDreamer } from './auto.ts'
 import type { Dreamer } from './dreamer.ts'
 import { renderInjected, storeFor, type MemoryStore } from './store.ts'
-import { describeDream } from './tools.ts'
+import type { SkillState } from './pipeline/skills.ts'
+import type { SkillBook } from './skill-book.ts'
+import { COPIED_MEMORY, describeDream } from './tools.ts'
 
 export const COMMAND_NAME = 'dream'
+
+const STATE_WORDS: Record<SkillState, string> = { approved: 'in use', staged: 'waiting', archived: 'archived', rejected: 'rejected' }
+const SKILL_ACTIONS: readonly string[] = ['show', 'undo', 'restore', 'pin', 'unpin', 'approve', 'reject']
+const SKILLS_USAGE = 'Usage: /dream skills [show | undo | restore | pin | unpin | approve | reject] <name>'
 
 type Result = { kind: 'success' | 'error'; text: string }
 
@@ -45,8 +55,11 @@ export interface CommandHost {
   dreamer: Dreamer
   store: MemoryStore
   auto?: AutoDreamer
-  /** Tell DSH the approved skills changed. */
-  invalidateSkills?: () => void
+  book: SkillBook
+  /** Whether this memory is a copy of another machine's. */
+  copied?: () => boolean
+  /** Show a desktop notification. */
+  notify?: (title: string, message: string) => void
   cwdOf(sessionId: string | undefined): Promise<string | undefined>
 }
 
@@ -113,31 +126,65 @@ export async function runCommand(host: CommandHost, rawInput: string, sessionId:
         void host.auto.runNow()
         return ok('Dreaming started in the background for every workspace with new sessions. Keep working; see /dream status for progress and /dream report when it finishes.')
       }
+      case 'learn': {
+        if (host.copied?.() === true) return { kind: 'error', text: COPIED_MEMORY }
+        if (sessionId === undefined) return { kind: 'error', text: 'Type /dream learn in the conversation the skill should come from.' }
+        // Never await the model here: a command holds the conversation until it returns.
+        const tell = (message: string): void => { host.notify?.('DSH dreaming', message) }
+        host.dreamer.learn(sessionId, await host.cwdOf(sessionId), rest.join(' ')).then(tell, (error: unknown) => tell(`No skill was made: ${error instanceof Error ? error.message : String(error)}`))
+        return ok('Making a skill from this conversation in the background. A notification says when it is ready; /dream skills lists it.')
+      }
       case 'skills': {
-        const [action, name] = rest
-        const key = storeFor(await host.cwdOf(sessionId)).key
-        if (action === undefined || action === 'list') {
-          const all = [...await host.store.skills(key), ...(key === 'global' ? [] : await host.store.skills('global'))]
-          if (all.length === 0) return ok('No skills drafted yet. A dream drafts skills from procedures you repeat; they wait here for review.')
-          const order = { staged: 0, approved: 1, rejected: 2 }
-          return ok(all.sort((a, b) => order[a.state] - order[b.state]).map((skill) => `${skill.state === 'staged' ? 'needs review' : skill.state}: ${skill.name}: ${skill.description}`).join('\n') + '\n\nRead one with /dream skills show <name>; approve or reject it.')
+        const [action = 'list', name] = rest
+        const store = storeFor(await host.cwdOf(sessionId))
+        const global = storeFor(undefined)
+        const own = await host.store.skills(store.key)
+        const shared = store.key === global.key ? [] : await host.store.skills(global.key)
+        if (action === 'list') {
+          const all = [...own.map((skill) => ({ skill, key: store.key })), ...shared.map((skill) => ({ skill, key: global.key }))]
+          if (all.length === 0) return ok('No skills yet. Dreams make them from procedures you repeat; /dream learn makes one from this conversation.')
+          const lines: string[] = []
+          for (const state of ['approved', 'staged', 'archived', 'rejected'] as const) {
+            for (const { skill, key } of all.filter((entry) => entry.skill.state === state)) {
+              const use = await host.book.use(key, skill.name)
+              const facts = [
+                STATE_WORDS[state],
+                ...((skill.version ?? 1) > 1 ? [`version ${skill.version}`] : []),
+                ...(state === 'approved' ? [use.lastUsed === undefined ? 'not used yet' : `last used ${use.lastUsed.slice(0, 10)}`] : []),
+                ...(use.pinned === true ? ['pinned'] : []),
+                ...(state === 'approved' && use.locked === true ? ['not improved any more'] : []),
+                ...(state === 'staged' && skill.held !== undefined ? [skill.held] : []),
+              ]
+              lines.push(`${skill.name} (${facts.join(', ')}): ${skill.description}`)
+            }
+          }
+          return ok(`${lines.join('\n')}\n\n${SKILLS_USAGE}`)
         }
+        if (!SKILL_ACTIONS.includes(action)) return { kind: 'error', text: SKILLS_USAGE }
         if (name === undefined) return { kind: 'error', text: `Usage: /dream skills ${action} <name>` }
-        const found = [...await host.store.skills(key), ...(key === 'global' ? [] : await host.store.skills('global'))].find((skill) => skill.name === name)
+        const inOwn = own.find((skill) => skill.name === name)
+        const found = inOwn ?? shared.find((skill) => skill.name === name)
         if (found === undefined) return { kind: 'error', text: `No skill named ${name} for this workspace.` }
-        const owner = (await host.store.skills(key)).some((skill) => skill.name === name) ? key : 'global'
-        if (action === 'show') return ok(`[${found.state}]\n${await host.store.readSkill(owner, found.state, name) ?? ''}`)
-        if (action === 'approve' || action === 'reject') {
-          const to = action === 'approve' ? 'approved' : 'rejected'
-          if (found.state === to) return ok(`${name} is already ${to}.`)
-          await host.store.moveSkill(owner, name, found.state, to)
-          host.invalidateSkills?.()
-          return ok(action === 'approve' ? `Approved ${name}: new sessions in this workspace can use it.` : `Rejected ${name}; it will not be drafted again.`)
+        const owner = inOwn === undefined ? global : store
+        if (action === 'show') return ok(`[${STATE_WORDS[found.state]}${found.held === undefined ? '' : `: ${found.held}`}]\n${await host.store.readSkill(owner.key, found.state, name) ?? ''}`)
+        if (host.copied?.() === true) return { kind: 'error', text: COPIED_MEMORY }
+        switch (action) {
+          case 'approve':
+          case 'restore':
+            await host.book.approve(owner, name)
+            return ok(`${name} is in use: new sessions in this workspace can load it.`)
+          case 'reject':
+            await host.book.reject(owner, name)
+            return ok(`${name} is no longer used and will not be drafted again.`)
+          case 'undo':
+            return ok(await host.book.undo(owner, name))
+          default:
+            await host.book.pin(owner, name, action === 'pin')
+            return ok(action === 'pin' ? `${name} is pinned: it is never archived.` : `${name} is no longer pinned: it is archived when it is not used.`)
         }
-        return { kind: 'error', text: 'Usage: /dream skills [list | show <name> | approve <name> | reject <name>]' }
       }
       default:
-        return { kind: 'error', text: 'Usage: /dream [status | report | now | skills | run [global] [focus] | diff <id> | apply <id> | discard <id> | cancel <id> | rollback [global] [version] | memory [global]]' }
+        return { kind: 'error', text: 'Usage: /dream [status | report | now | learn [focus] | skills | run [global] [focus] | diff <id> | apply <id> | discard <id> | cancel <id> | rollback [global] [version] | memory [global]]' }
     }
   } catch (error) {
     return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
@@ -154,7 +201,7 @@ export function registerCommand(commands: CommandRegistryLike | undefined, host:
   return commands.register({
     name: COMMAND_NAME,
     description: 'Review and apply dreams: consolidated memory from past sessions',
-    input: { hint: 'report | now | skills | status | run | diff <id> | apply <id> | discard <id> | rollback' },
+    input: { hint: 'report | now | learn | skills | status | run | diff <id> | apply <id> | discard <id> | rollback' },
     handler: async (invocation) => runCommand(host, invocation.rawInput, invocation.agent === undefined ? undefined : String(invocation.agent.id)),
   })
 }

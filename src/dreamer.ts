@@ -17,11 +17,15 @@ import type { Note } from './types.ts'
 /** Word overlap above which a global note stands in for a workspace note it came from. */
 export const GLOBAL_COVER_OVERLAP = 0.3
 import type { LlmLike, ModelChoice } from './llm.ts'
-import { runDream, type DreamRequest, type DreamSettings, type SessionQueryLike } from './pipeline/run.ts'
+import type { SkillBook } from './skill-book.ts'
+import { learnSkill } from './pipeline/learn.ts'
+import { runDream, type DreamDeps, type DreamRequest, type DreamSettings, type SessionQueryLike } from './pipeline/run.ts'
 
 export interface DreamerHost {
   store: MemoryStore
   settings: DreamSettings
+  /** Puts drafts to use; without it they wait in the review queue. */
+  book?: SkillBook
   sessions(): SessionQueryLike | undefined
   llm(): LlmLike | undefined
   model(): ModelChoice | undefined
@@ -52,26 +56,89 @@ export class Dreamer {
     return this.start(storeFor(undefined), { global: true })
   }
 
-  /** Start a dream; resolves once it is recorded, not when it finishes. */
-  async start(store: StoreRef, request: DreamRequest & { instructions?: string; global?: boolean }): Promise<DreamRecord> {
+  /** What a dream needs from DSH. @throws when something is missing. */
+  private deps(): DreamDeps {
     const sessions = this.host.sessions()
     if (sessions === undefined) throw new Error('this DSH composition has no session history service (sessionQuery)')
     const llm = this.host.llm()
     if (llm === undefined) throw new Error('this DSH composition has no model service (llm)')
     const model = this.host.model()
     if (model === undefined) throw new Error('no model is selected; choose a default model in DSH or set `model` in the dreaming config')
+    const book = this.host.book
+    return {
+      store: this.host.store,
+      sessions,
+      llm,
+      model,
+      settings: this.host.settings,
+      ...(book === undefined ? {} : {
+        improvable: (key: string) => book.improvable(key),
+        skillUsed: async (cwd: string | undefined, name: string, at: number) => {
+          for (const key of new Set([storeFor(cwd).key, 'global'])) await book.used(key, name, at)
+        },
+      }),
+    }
+  }
+
+  /** Start a dream; resolves once it is recorded, not when it finishes. */
+  async start(store: StoreRef, request: DreamRequest & { instructions?: string; global?: boolean }): Promise<DreamRecord> {
+    const deps = this.deps()
     for (const entry of this.running.values()) {
       if (entry.storeKey === store.key) throw new Error('a dream is already running for this memory; wait for it or cancel it')
     }
     const record = await this.host.store.createDream(store, request.instructions?.slice(0, 1_000))
     const controller = new AbortController()
     const done = (request.global === true
-      ? runGlobalDream({ store: this.host.store, llm, model, settings: this.host.settings }, record, controller.signal)
-      : runDream({ store: this.host.store, sessions, llm, model, settings: this.host.settings }, record, request, controller.signal))
+      ? runGlobalDream(deps, record, controller.signal)
+      : runDream(deps, record, request, controller.signal))
       .finally(() => { this.running.delete(record.id) })
     done.then((settled) => this.host.onSettled?.(settled), () => undefined)
     this.running.set(record.id, { controller, storeKey: store.key, done })
     return record
+  }
+
+  /**
+   * Make a skill from one conversation, or improve the one that covers it.
+   * Recorded as a dream, so its tokens are counted; it does not touch memory.
+   * @param focus - typed by the user, never by the agent.
+   * @returns what became of it, in a sentence for the user.
+   */
+  async learn(sessionId: string, cwd: string | undefined, focus?: string): Promise<string> {
+    const book = this.host.book
+    if (book === undefined || this.host.settings.skills === false) throw new Error('skills are switched off in the dreaming config')
+    const deps = this.deps()
+    const store = storeFor(cwd)
+    const storeKey = `learn:${sessionId}`
+    for (const entry of this.running.values()) if (entry.storeKey === storeKey) throw new Error('a skill is already being made from this chat')
+    const record = await this.host.store.createDream(store, focus?.slice(0, 1_000))
+    const controller = new AbortController()
+    let answer = ''
+    const work = async (): Promise<DreamRecord> => {
+      record.status = 'running'
+      record.progress = 'making a skill from a chat'
+      await this.host.store.saveDream(record)
+      try {
+        const live = await book.improvable(store.key)
+        const { names } = await this.host.store.skillHistory(store.key)
+        const learned = await learnSkill(deps, record, { sessionId, live, taken: names, ...(record.instructions === undefined ? {} : { focus: record.instructions }) }, controller.signal)
+        answer = 'draft' in learned ? await book.add(store, learned.draft) : `No skill was made: ${learned.reason}`
+        record.status = 'completed'
+        record.progress = answer
+        // Settled: there is no memory to apply.
+        record.outcome = 'applied'
+      } catch (error) {
+        record.status = controller.signal.aborted ? 'canceled' : 'failed'
+        record.progress = record.status
+        if (!controller.signal.aborted) record.error = error instanceof Error ? error.message : String(error)
+      }
+      await this.host.store.saveDream(record)
+      return record
+    }
+    const done = work().finally(() => { this.running.delete(record.id) })
+    this.running.set(record.id, { controller, storeKey, done })
+    await done
+    if (record.status !== 'completed') throw new Error(record.error ?? 'making the skill was canceled')
+    return answer
   }
 
   /** Wait for a running dream (tests, shutdown). */
@@ -97,6 +164,8 @@ export class Dreamer {
     const version = await this.host.store.apply(id)
     const record = await this.host.store.readDream(id) as DreamRecord
     await this.refresh(record.store.key)
+    // The memory is applied; a problem with a skill does not undo that.
+    await this.host.book?.afterDream(record.store, await this.host.store.dreamSkills(id)).catch(() => undefined)
     return { record, version }
   }
 

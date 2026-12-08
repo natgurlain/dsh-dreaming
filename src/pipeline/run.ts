@@ -12,10 +12,10 @@ import type { MemoryStore } from '../store.ts'
 import type { Candidate, DreamRecord, DreamStats, MemorySnapshot, Note } from '../types.ts'
 import { BudgetExceeded, DreamModel, type Budget, type LlmLike, type ModelChoice } from '../llm.ts'
 import { applyOps, chooseInjected, injectable, parseCandidates, parseInjected, parseOps, type Rejection } from './consolidate.ts'
-import { CONSOLIDATE_SYSTEM, consolidatePrompt, EXTRACT_SYSTEM, extractPrompt, PROMOTE_SYSTEM, promotePrompt, PROMPT_VERSION, TIDY_SYSTEM, tidyPrompt, WIKI_SYSTEM, wikiPrompt } from './prompts.ts'
+import { CONSOLIDATE_SYSTEM, consolidatePrompt, EXTRACT_SYSTEM, extractPrompt, PROMOTE_SYSTEM, promotePrompt, PROMPT_VERSION, REWORK_SYSTEM, reworkPrompt, TIDY_SYSTEM, tidyPrompt, WIKI_SYSTEM, wikiPrompt } from './prompts.ts'
 import { chunkLines, formatLine, renderSession, type EventLike, type TaintPolicy } from './render.ts'
 import { parseWiki, renderDiff } from './wiki.ts'
-import { parseSkills, SKILL_SYSTEM, skillPrompt, skillSources, type SkillDraft } from './skills.ts'
+import { isTemporary, parseSkills, safeForSkills, SKILL_SYSTEM, skillLessons, skillPrompt, skillSources, type SkillDraft } from './skills.ts'
 
 /** The slice of `ctx.sessionQuery` used here. */
 export interface SessionQueryLike {
@@ -69,10 +69,31 @@ export interface DreamDeps {
   llm: LlmLike
   model: ModelChoice
   settings: DreamSettings
+  /** Live skills this dream may improve; without it, it only drafts new ones. */
+  improvable?: (storeKey: string) => Promise<SkillDraft[]>
+  /** A session being read loaded a skill. */
+  skillUsed?: (cwd: string | undefined, name: string, at: number) => Promise<void>
   now?: () => Date
 }
 
 const MIN_CONFIDENCE = 0.2
+
+/** The skills a session loaded after `afterSeq`. */
+export function skillCalls(events: readonly EventLike[], afterSeq = -1): Array<{ name: string; at: number }> {
+  const calls: Array<{ name: string; at: number }> = []
+  for (const event of events) {
+    if (event.type !== 'tool/call' || event.seq <= afterSeq || event.time === undefined) continue
+    const data = event.data as { name?: unknown; arguments?: unknown } | undefined
+    if (data?.name !== 'skill') continue
+    try {
+      const args = (typeof data.arguments === 'string' ? JSON.parse(data.arguments) : data.arguments) as { name?: unknown } | null
+      if (typeof args?.name === 'string') calls.push({ name: args.name, at: event.time })
+    } catch {
+      // Cut-off arguments: the call loaded nothing.
+    }
+  }
+  return calls
+}
 
 /** Run a dream to a terminal status. Never throws; the outcome is in the record. */
 export async function runDream(deps: DreamDeps, record: DreamRecord, request: DreamRequest, signal: AbortSignal): Promise<DreamRecord> {
@@ -100,6 +121,7 @@ export async function runDream(deps: DreamDeps, record: DreamRecord, request: Dr
       signal.throwIfAborted()
       index += 1
       const snapshot = await deps.sessions.readSession(header.id)
+      for (const call of skillCalls(snapshot.events, afterSeq)) await deps.skillUsed?.(header.cwd, call.name, call.at)
       const rendered = renderSession(header.id, snapshot.events, { afterSeq, taintPolicy: settings.taintPolicy })
       if (rendered === undefined) continue
       const checkpointKey = `${header.id}-${rendered.throughSeq}-p${PROMPT_VERSION}`
@@ -113,7 +135,7 @@ export async function runDream(deps: DreamDeps, record: DreamRecord, request: Dr
           await progress(`reading session ${index}/${selected.length}${chunks.length > 1 ? `, part ${chunkIndex}/${chunks.length}` : ''}`)
           const user = extractPrompt(chunk.map(formatLine).join('\n'), record.instructions, rendered.tainted && settings.taintPolicy === 'user-only')
           if (!model.fits(EXTRACT_SYSTEM.length + user.length)) throw new BudgetExceeded('extraction')
-          found.push(...await model.json(EXTRACT_SYSTEM, user, (value) => parseCandidates(value, chunk, rendered)))
+          found.push(...await model.json(EXTRACT_SYSTEM, user, (value) => parseCandidates(value, chunk, { ...rendered, startedAt: header.createdAt })))
         }
         await store.writeCheckpoint(record.id, checkpointKey, found)
       }
@@ -169,6 +191,8 @@ export async function runDream(deps: DreamDeps, record: DreamRecord, request: Dr
 
     let notes: Note[] = base.notes
     let budgetHit = false
+    const startedAt = now()
+    const repeatedIds = new Set<string>()
     for (let start = 0; start < usable.length; start += settings.candidatesPerCall) {
       const batch = usable.slice(start, start + settings.candidatesPerCall)
       await progress(`consolidating ${Math.min(start + batch.length, usable.length)}/${usable.length} candidates`)
@@ -178,6 +202,7 @@ export async function runDream(deps: DreamDeps, record: DreamRecord, request: Dr
       const result = applyOps(notes, batch, ops, now())
       notes = result.notes
       rejections.push(...result.rejected)
+      for (const id of result.repeated) repeatedIds.add(id)
       for (const key of ['added', 'updated', 'merged', 'dropped', 'confirmed'] as const) stats[key] += result.counts[key]
     }
 
@@ -192,6 +217,34 @@ export async function runDream(deps: DreamDeps, record: DreamRecord, request: Dr
         stats.merged += result.counts.merged
         stats.reworded = (stats.reworded ?? 0) + result.counts.reworded
       } else budgetHit = true
+    }
+
+    // A loaded correction the user had to make again did not work: reword it
+    // once, and stop loading it when that did not help either.
+    const repeated = notes.filter((note) => [note.id, ...(note.supersedes ?? [])].some((id) => repeatedIds.has(id)))
+    stats.repeated = repeated.length
+    const outcome = new Map(repeated.map((note) => [note.id, 'reworded from what you said']))
+    if (repeated.length > 0) {
+      const stopped = new Set(repeated.filter((note) => note.reworked !== undefined && note.reworked < startedAt).map((note) => note.id))
+      for (const id of stopped) outcome.set(id, 'rewording did not help either, so sessions no longer load it; memory_search still finds it')
+      notes = notes.map((note) => stopped.has(note.id) ? { ...note, unhelpful: true as const } : note)
+      const toReword = repeated.filter((note) => note.reworked === undefined)
+      for (const note of toReword) outcome.set(note.id, 'not reworded yet')
+      const user = reworkPrompt(toReword)
+      if (toReword.length > 0 && !budgetHit && model.fits(REWORK_SYSTEM.length + user.length)) {
+        await progress('rewording corrections that did not help')
+        const ids = new Set(toReword.map((note) => note.id))
+        const before = new Map(toReword.map((note) => [note.id, note.text]))
+        const ops = (await model.json(REWORK_SYSTEM, user, parseOps)).filter((op) => op.op === 'reword' && ids.has(op.note))
+        const result = applyOps(notes, [], ops, now(), undefined, { tidy: true })
+        rejections.push(...result.rejected)
+        stats.reworded = (stats.reworded ?? 0) + result.counts.reworded
+        notes = result.notes.map((note) => {
+          if (!ids.has(note.id) || before.get(note.id) === note.text) return note
+          outcome.set(note.id, 'reworded')
+          return { ...note, reworked: now() }
+        })
+      }
     }
 
     const changed = JSON.stringify(notes) !== JSON.stringify(base.notes)
@@ -214,18 +267,22 @@ export async function runDream(deps: DreamDeps, record: DreamRecord, request: Dr
         else budgetHit = true
       }
     }
-    // Draft skills from new, untainted procedures; they wait for review.
+    // Draft skills from new procedures, and improve live ones. Work in a temporary folder is not worth a skill.
     let skills: SkillDraft[] = []
-    if (!budgetHit && settings.skills !== false) {
+    if (!budgetHit && settings.skills !== false && !isTemporary(record.store.cwd)) {
       const history = await store.skillHistory(record.store.key)
-      const procedures = skillSources(notes, history.notes, base.notes).slice(0, 12)
-      if (procedures.length > 0) {
+      const live = await deps.improvable?.(record.store.key) ?? []
+      const improvable = new Set(live.flatMap((skill) => skill.notes))
+      const settled = new Set([...history.settledNotes, ...[...history.liveNotes].filter((id) => !improvable.has(id))])
+      const procedures = skillSources(notes, settled, base.notes, improvable).slice(0, 12)
+      const lessons = live.length === 0 ? [] : skillLessons(notes, base.notes).slice(0, 12)
+      if (procedures.length > 0 || lessons.length > 0) {
         await progress('drafting skills')
-        const related = notes.filter((note) => note.kind !== 'procedure').slice(0, 30)
-        const user = skillPrompt(procedures, related)
+        const related = notes.filter((note) => note.kind !== 'procedure' && safeForSkills(note) && !lessons.includes(note)).slice(0, 30)
+        const user = skillPrompt(procedures, related, lessons, live)
         if (model.fits(SKILL_SYSTEM.length + user.length)) {
           try {
-            skills = await model.json(SKILL_SYSTEM, user, (value) => parseSkills(value, procedures, history.names, { now: now(), dreamId: record.id }))
+            skills = await model.json(SKILL_SYSTEM, user, (value) => parseSkills(value, procedures, history.names, { now: now(), dreamId: record.id }, live, lessons))
           } catch (error) {
             if (error instanceof BudgetExceeded || signal.aborted) throw error
             quarantine.push({ skillPass: 'failed', reason: error instanceof Error ? error.message : String(error) })
@@ -237,20 +294,28 @@ export async function runDream(deps: DreamDeps, record: DreamRecord, request: Dr
 
     if (budgetHit) record.truncated = true
     injected = chooseInjected(notes, injected, settings.injectedMaxBytes, now())
+    const loaded = new Set(injected)
+    notes = notes.map((note) => {
+      if (loaded.has(note.id)) return note.loadedSince === undefined ? { ...note, loadedSince: now() } : note
+      if (note.loadedSince === undefined) return note
+      const { loadedSince: _since, ...rest } = note
+      return rest
+    })
 
     const staged: MemorySnapshot = { notes, wiki, injected }
     await store.writeStaged(record.id, staged)
     for (const rejection of rejections) quarantine.push({ rejectedOp: rejection.op, reason: rejection.reason })
     await store.writeQuarantine(record.id, quarantine)
     const scope = record.store.cwd === undefined ? 'global memory' : `memory for ${record.store.cwd}`
-    const skillLines = skills.length === 0 ? '' : `\n\n## Skills drafted for review\n\n${skills.map((draft) => `- \`${draft.name}\`: ${draft.description}`).join('\n')}\n\nReview with \`/dream skills\`; nothing is used until you approve it.`
+    const repeatLines = outcome.size === 0 ? '' : `\n\n## Corrections you had to repeat\n\n${notes.filter((note) => outcome.has(note.id)).map((note) => `- \`${note.id}\`: ${note.text} (${outcome.get(note.id)})`).join('\n')}`
+    const skillLines = skills.length === 0 ? '' : `\n\n## Skills drafted\n\n${skills.map((draft) => `- \`${draft.name}\`${draft.updates === undefined ? '' : ` (improves version ${draft.updates})`}: ${draft.description}`).join('\n')}\n\nSee them with \`/dream skills\`.`
     await store.writeDiff(record.id, renderDiff(base, staged, [
       `# Dream ${record.id}: ${scope}`,
       '',
       `Based on v${record.baseVersion}. Read ${record.sessions.length} session${record.sessions.length === 1 ? '' : 's'}${record.sessions.some((s) => s.tainted) ? ` (${record.sessions.filter((s) => s.tainted).length} had read web or tool content and contributed only what the user typed)` : ''}; ${stats.candidates} candidates, ${quarantine.length} kept out of memory.${record.truncated ? ' The budget ran out, so this dream is partial.' : ''}`,
       '',
       `Apply with \`/dream apply ${record.id}\`, or \`/dream discard ${record.id}\`.`,
-    ].join('\n')).trimEnd() + skillLines + '\n')
+    ].join('\n')).trimEnd() + repeatLines + skillLines + '\n')
     record.status = 'completed'
     record.progress = changed || skills.length > 0 || JSON.stringify(injected) !== JSON.stringify(base.injected) ? 'ready for review' : 'no changes'
   }

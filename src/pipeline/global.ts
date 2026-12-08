@@ -121,8 +121,10 @@ export async function runGlobalDream(deps: { store: MemoryStore; llm: LlmLike; m
       if (ref.key === 'global') continue
       index += 1
       const { snapshot } = await store.current(ref.key)
-      workspaces.set(ref.key, snapshot.notes)
-      for (const note of snapshot.notes) {
+      // A note that did not help when loaded is not worth loading everywhere.
+      const usable = snapshot.notes.filter((note) => note.unhelpful !== true)
+      workspaces.set(ref.key, usable)
+      for (const note of usable) {
         if (note.trust === 'user' && INJECT_KINDS.includes(note.kind)) entries.push({ store: ref.key, note, ref: `w${index}:${note.id}` })
       }
     }

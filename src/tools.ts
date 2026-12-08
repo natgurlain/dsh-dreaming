@@ -1,7 +1,9 @@
 /**
  * Model-facing tools. They start dreams and read memory; none of them can
  * change memory. Applying, discarding and rolling back are `/dream`
- * commands, which only the user can type.
+ * commands, which only the user can type. `dream_learn` makes a skill from the
+ * calling conversation and takes no text, so a page the agent read cannot put
+ * words into the skill through it.
  *
  * @module @natgurlain/dsh-dreaming/tools
  */
@@ -16,6 +18,9 @@ const TEXT_OUTPUT = {
   schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string', required: true } } },
   render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: (value as { text: string }).text }],
 } as const
+
+/** What to say where this memory is a copy of another machine's. */
+export const COPIED_MEMORY = 'Skills are kept on your own machine and copied here, so a change made here would be lost. Do this in a chat on your own machine.'
 
 /** How a tool call finds its session and working directory. */
 export interface CallerLookup {
@@ -48,7 +53,7 @@ function score(text: string, words: readonly string[]): number {
   return words.reduce((sum, word) => sum + (lower.includes(word) ? 1 : 0), 0)
 }
 
-export function registerTools(register: (tool: ToolDefinition) => () => void, dreamer: Dreamer, store: MemoryStore, caller: CallerLookup, auto?: AutoDreamer): Array<() => void> {
+export function registerTools(register: (tool: ToolDefinition) => () => void, dreamer: Dreamer, store: MemoryStore, caller: CallerLookup, auto?: AutoDreamer, copied: () => boolean = () => false): Array<() => void> {
   const scopeOf = async (exec: object, scope: unknown): Promise<StoreRef> => {
     if (scope === 'global') return storeFor(undefined)
     const cwd = await caller.cwd(exec)
@@ -84,6 +89,19 @@ export function registerTools(register: (tool: ToolDefinition) => () => void, dr
           ...(a.force === true ? { force: true } : {}),
         })
         return { text: `Dream ${record.id} started for ${ref.cwd ?? 'global memory'}. It runs in the background; check it with dream_status. When it completes, the user reviews it with /dream diff ${record.id} and applies it with /dream apply ${record.id}.` }
+      },
+    }),
+    defineTool({
+      name: 'dream_learn',
+      description: 'Make a reusable skill from this conversation, or improve the skill that covers it. Use only when the user asks to make, save or update a skill from what was done here. It reads the conversation itself; it takes no text.',
+      parameters: {},
+      timeoutMs: 900_000,
+      output: TEXT_OUTPUT,
+      execute: async (_args, exec) => {
+        if (copied()) return { text: COPIED_MEMORY }
+        const sessionId = caller.sessionId(exec)
+        if (sessionId === undefined) throw new Error('this call does not come from a conversation')
+        return { text: await dreamer.learn(sessionId, await caller.cwd(exec)) }
       },
     }),
     defineTool({

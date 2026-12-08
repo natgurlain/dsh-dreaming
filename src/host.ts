@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process'
 import { readdir, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { storeFor, type MemoryStore } from './store.ts'
+import type { KnownSkill } from './pipeline/skills.ts'
 
 /** The slice of `ctx.skills` used here (same shape the browser agent uses). */
 export interface SkillsServiceLike {
@@ -17,17 +18,20 @@ export interface SkillsServiceLike {
     list: (options: { cwd?: string | undefined }) => Promise<readonly unknown[]>
     get: (candidate: { locator: unknown }, options: { cwd?: string | undefined }) => Promise<unknown>
   }): () => void
+  /** Every skill a folder has, from all providers. */
+  list?(options: { cwd?: string | undefined }): Promise<ReadonlyArray<{ name: string; description?: string; whenToUse?: string; provider?: string }>>
 }
 
-/** Skill rank: after project skills, before user skills. */
-const SKILL_RANK = 360
+/** Skill rank (lower wins): after project and user skills, before the ones DSH ships. Your own skill always wins. */
+const SKILL_RANK = 550
 const PROVIDER = 'dsh-dreaming'
 
 /**
  * Offer the approved skills of the looked-up workspace (and global ones).
- * Staged and rejected skills are never offered.
+ * Staged, rejected and archived skills are never offered.
+ * @param used - called when a session loads one.
  */
-export function registerSkillProvider(skills: SkillsServiceLike, store: MemoryStore): { dispose: () => void; invalidate: () => void } {
+export function registerSkillProvider(skills: SkillsServiceLike, store: MemoryStore, used: (key: string, name: string) => void = () => undefined): { dispose: () => void; invalidate: () => void } {
   let invalidate = (): void => {}
   const keys = (cwd: string | undefined): string[] => ['global', ...(cwd !== undefined && isAbsolute(cwd) ? [storeFor(cwd).key] : [])]
   const dispose = skills.registerProvider((control) => {
@@ -59,12 +63,19 @@ export function registerSkillProvider(skills: SkillsServiceLike, store: MemorySt
         if (!keys(cwd).includes(locator.key)) return undefined
         const content = await store.readSkill(locator.key, 'approved', locator.name).catch(() => undefined)
         if (content === undefined) return undefined
+        used(locator.key, locator.name)
         const { rank: _rank, locator: _locator, ...summary } = candidate as Record<string, unknown>
         return { ...summary, content }
       },
     }
   })
   return { dispose, invalidate: () => { invalidate() } }
+}
+
+/** The skills a folder has from everyone but dreaming, to not repeat them. */
+export async function otherSkills(skills: SkillsServiceLike | undefined, cwd: string | undefined): Promise<KnownSkill[]> {
+  const all = await skills?.list?.({ cwd }) ?? []
+  return all.filter((skill) => skill.provider !== PROVIDER).map((skill) => ({ name: skill.name, description: skill.description ?? '', whenToUse: skill.whenToUse }))
 }
 
 /** Show a desktop notification (macOS or Linux); text goes in as an argument, never through a shell. */

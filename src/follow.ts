@@ -19,18 +19,20 @@ export function changedStore(filename: string): string | undefined {
   if (parts.length === 0) return undefined
   // A store directory added or removed, its HEAD moved, or its store.json rewritten.
   if (parts.length === 1 || (parts.length === 2 && (parts[1] === 'HEAD' || parts[1] === 'store.json'))) return parts[0]
+  // Written after every change to the skills.
+  if (parts.length === 3 && parts[1] === 'skills' && parts[2] === 'changed') return parts[0]
   return undefined
 }
 
 /** How often the stores are checked for changes no notice arrived for. */
 export const CHECK_EVERY_MS = 10_000
 
-/** What identifies the current HEAD and store.json of each store; both are replaced by rename. */
+/** What identifies the current HEAD, store.json and skills of each store; both are replaced by rename. */
 async function fingerprints(dir: string): Promise<Map<string, string>> {
   const prints = new Map<string, string>()
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue
-    const files = await Promise.all(['HEAD', 'store.json'].map((name) => stat(join(dir, entry.name, name)).then((s) => `${s.ino}:${s.mtimeMs}:${s.size}`, () => '-')))
+    const files = await Promise.all(['HEAD', 'store.json', 'skills/changed'].map((name) => stat(join(dir, entry.name, name)).then((s) => `${s.ino}:${s.mtimeMs}:${s.size}`, () => '-')))
     prints.set(entry.name, files.join(' '))
   }
   return prints

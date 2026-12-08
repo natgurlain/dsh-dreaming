@@ -7,6 +7,8 @@
  * <root>/stores/<key>/store.json             {key, cwd?}
  * <root>/stores/<key>/HEAD                   current version number (0 = empty)
  * <root>/stores/<key>/versions/v0007/        snapshot.json, injected.md, wiki/*.md (immutable)
+ * <root>/stores/<key>/skills/<state>/<name>/ SKILL.md, meta.json, history/<version>.json
+ * <root>/stores/<key>/skills/changed         rewritten after every change, for other processes
  * <root>/dreams/<id>/dream.json              DreamRecord
  * <root>/dreams/<id>/staged/                 the proposed next version (same layout)
  * <root>/dreams/<id>/diff.md                 what the dream changes
@@ -25,7 +27,7 @@ import { cp, readdir, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ensureDir, readJson, readText, writeJson, writePrivate } from './files.ts'
 import type { DreamOutcome, DreamRecord, MemorySnapshot, Note, StoreRef, WikiPage } from './types.ts'
-import { renderSkill, type SkillDraft, type SkillState } from './pipeline/skills.ts'
+import { renderSkill, SKILL_STATES, type SkillDraft, type SkillState } from './pipeline/skills.ts'
 
 /** Versions kept per store; older ones are deleted on apply. */
 export const KEPT_VERSIONS = 20
@@ -232,7 +234,7 @@ export class MemoryStore {
 
   /** Skills of a store in one state, or all states. */
   async skills(key: string, state?: SkillState): Promise<Array<SkillDraft & { state: SkillState }>> {
-    const states: SkillState[] = state === undefined ? ['staged', 'approved', 'rejected'] : [state]
+    const states: readonly SkillState[] = state === undefined ? SKILL_STATES : [state]
     const result: Array<SkillDraft & { state: SkillState }> = []
     for (const current of states) {
       let names: string[]
@@ -262,12 +264,48 @@ export class MemoryStore {
     await rm(target, { recursive: true, force: true })
     await ensureDir(this.skillDir(key, to))
     await rename(source, target)
+    await this.skillsChanged(key)
   }
 
-  /** Every skill name and source note already drafted for a store, in any state. */
-  async skillHistory(key: string): Promise<{ names: Set<string>; notes: Set<string> }> {
+  /** Tell other processes on this memory that the skills changed. */
+  private async skillsChanged(key: string): Promise<void> {
+    await writePrivate(join(this.storeDir(key), 'skills', 'changed'), `${new Date().toISOString()} ${randomUUID()}\n`)
+  }
+
+  /** Write a skill in a state, keeping the version it replaces there. */
+  async putSkill(store: StoreRef, state: SkillState, skill: SkillDraft): Promise<void> {
+    const dir = this.skillDir(store.key, state, skill.name)
+    const previous = await readJson<SkillDraft | undefined>(join(dir, 'meta.json'), undefined)
+    if (previous !== undefined && (previous.version ?? 1) !== (skill.version ?? 1)) await writeJson(join(dir, 'history', `${previous.version ?? 1}.json`), previous)
+    const { updates: _updates, ...meta } = skill
+    await writeJson(join(dir, 'meta.json'), meta)
+    await writePrivate(join(dir, 'SKILL.md'), renderSkill(meta))
+    // A skill can be the first thing a store holds.
+    if (await readText(join(this.storeDir(store.key), 'store.json')) === undefined) await writeJson(join(this.storeDir(store.key), 'store.json'), store)
+    await this.skillsChanged(store.key)
+  }
+
+  /** The kept earlier versions of a skill, newest first. */
+  async skillVersions(key: string, state: SkillState, name: string): Promise<SkillDraft[]> {
+    const dir = join(this.skillDir(key, state, name), 'history')
+    let names: string[]
+    try {
+      names = await readdir(dir)
+    } catch {
+      return []
+    }
+    const versions = await Promise.all(names.filter((file) => /^\d+\.json$/.test(file)).map((file) => readJson<SkillDraft | undefined>(join(dir, file), undefined)))
+    return versions.filter((skill): skill is SkillDraft => skill !== undefined).sort((a, b) => (b.version ?? 1) - (a.version ?? 1))
+  }
+
+  /** Every skill name already used in a store, and the source notes of its live skills and of the others. */
+  async skillHistory(key: string): Promise<{ names: Set<string>; liveNotes: Set<string>; settledNotes: Set<string> }> {
     const all = await this.skills(key)
-    return { names: new Set(all.map((skill) => skill.name)), notes: new Set(all.flatMap((skill) => skill.notes)) }
+    return {
+      names: new Set(all.map((skill) => skill.name)),
+      liveNotes: new Set(all.filter((skill) => skill.state === 'approved').flatMap((skill) => skill.notes)),
+      settledNotes: new Set(all.filter((skill) => skill.state !== 'approved').flatMap((skill) => skill.notes)),
+    }
   }
 
   // ---- ledger ----
@@ -315,12 +353,12 @@ export class MemoryStore {
     const versions = await this.versions(record.store.key)
     const next = Math.max(head, ...versions) + 1
     await rename(staged, join(dir, 'versions', versionDir(next)))
-    // Skill drafts go to the review queue, never straight to approved. Done
-    // before HEAD moves, and a failure here never fails the apply.
+    // New skill drafts wait in the queue until the skill book checks them
+    // (skill-book.ts). Done before HEAD moves; a failure never fails the apply.
     try {
       const { names } = await this.skillHistory(record.store.key)
       for (const draft of await this.dreamSkills(id)) {
-        if (names.has(draft.name)) continue
+        if (names.has(draft.name) || draft.updates !== undefined) continue
         await ensureDir(this.skillDir(record.store.key, 'staged'))
         await cp(join(this.dreamDir(id), 'skills', draft.name), this.skillDir(record.store.key, 'staged', draft.name), { recursive: true })
       }

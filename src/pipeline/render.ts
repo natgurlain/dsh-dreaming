@@ -36,6 +36,8 @@ export interface TranscriptLine {
 export interface RenderedSession {
   sessionId: string
   tainted: boolean
+  /** Only the user's own messages were rendered, because the session is tainted. */
+  userOnly: boolean
   /** Highest seq in the log, whether or not it was rendered. */
   throughSeq: number
   lines: TranscriptLine[]
@@ -45,6 +47,7 @@ export interface RenderedSession {
 export interface EventLike {
   type: string
   seq: number
+  time?: number
   data?: unknown
 }
 
@@ -104,7 +107,7 @@ export function renderSession(sessionId: string, events: readonly EventLike[], o
       lines.push({ seq: event.seq, speaker: 'tool', text: `${prefix}: <untrusted>${redact(clip(text, MAX_TOOL_RESULT_CHARS))}</untrusted>` })
     }
   }
-  return { sessionId, tainted, throughSeq, lines }
+  return { sessionId, tainted, userOnly, throughSeq, lines }
 }
 
 /** Split a rendered session into chunks of at most `maxChars`, on line boundaries. */

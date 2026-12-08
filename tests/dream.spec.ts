@@ -143,7 +143,7 @@ describe('a dream', () => {
     })
     const record = await dream(fixtures(), llm, {}, controller.signal)
     expect(record.status).toBe('canceled')
-    expect(await store.readCheckpoint(record.id, 's-a-1-p2')).toBeDefined()
+    expect(await store.readCheckpoint(record.id, 's-a-1-p3')).toBeDefined()
   })
 
   it('stops at the budget and stages what it has', async () => {

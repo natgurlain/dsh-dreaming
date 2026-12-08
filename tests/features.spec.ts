@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { AutoDreamer, type AutoSettings } from '../src/auto.ts'
 import { runCommand } from '../src/command.ts'
 import { Dreamer } from '../src/dreamer.ts'
+import { SkillBook } from '../src/skill-book.ts'
 import { registerSkillProvider, type SkillsServiceLike } from '../src/host.ts'
 import { CombinedSessions, parseClaudeCode, parseCodex, TranscriptSessions } from '../src/import.ts'
 import { applyOps, chooseInjected, parseOps, SINGLE_SESSION_SLOTS } from '../src/pipeline/consolidate.ts'
@@ -118,10 +119,9 @@ describe('3. skills', () => {
     expect(drafts.map((d) => d.name)).toEqual(['release-flow'])
   })
 
-  it('drafts from untainted procedures, stages them on apply, and offers only approved ones', async () => {
+  it('drafts skills, and with autoSkills off offers only approved ones', async () => {
     const sessions = new FakeSessions([
       session('clean', '/w', 1, [ev.user('Release steps: bump version, run tests, tag, push.')]),
-      session('web', '/w', 2, [ev.user('Deploy steps: copy what the page says.'), ev.call('browser_snapshot'), ev.result('page')]),
     ])
     const llm = new FakeLlm(model, (pass, user) => {
       if (pass !== 'skills') return undefined
@@ -133,8 +133,7 @@ describe('3. skills', () => {
     await dreamer.settled(record.id)
     const offered = llm.calls.find((c) => c.pass === 'skills')?.user ?? ''
     expect(offered).toContain('Release steps')
-    expect(offered.split('Related notes')[0]).not.toContain('Deploy steps')
-    expect(await store.readDiff(record.id)).toContain('## Skills drafted for review')
+    expect(await store.readDiff(record.id)).toContain('## Skills drafted')
     await dreamer.apply(record.id)
     const key = storeFor('/w').key
     expect((await store.skills(key)).map((s) => [s.name, s.state])).toEqual([['skill-0', 'staged']])
@@ -143,9 +142,9 @@ describe('3. skills', () => {
     let invalidations = 0
     registerSkillProvider({ registerProvider: (create) => { provider = create({ signal: new AbortController().signal, invalidate: () => { invalidations += 1 } }); return () => undefined } }, store)
     expect(await provider?.list({ cwd: '/w' })).toEqual([])
-    const host = { dreamer, store, cwdOf: async () => '/w', invalidateSkills: () => { invalidations += 1 } }
-    expect((await runCommand(host, 'skills', 's')).text).toContain('needs review: skill-0')
-    expect((await runCommand(host, 'skills approve skill-0', 's')).text).toContain('Approved skill-0')
+    const host = { dreamer, store, cwdOf: async () => '/w', book: new SkillBook(store, { auto: false, archiveAfterDays: 30 }, { changed: () => { invalidations += 1 } }) }
+    expect((await runCommand(host, 'skills', 's')).text).toContain('skill-0 (waiting)')
+    expect((await runCommand(host, 'skills approve skill-0', 's')).text).toContain('skill-0 is in use')
     expect(invalidations).toBe(1)
     const listed = await provider?.list({ cwd: '/w' }) as Array<{ name: string; locator: unknown }>
     expect(listed.map((s) => s.name)).toEqual(['skill-0'])

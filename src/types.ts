@@ -21,6 +21,8 @@ export interface NoteSource {
   seqs: number[]
   /** The session read untrusted content (web pages, fetched URLs, MCP tools). */
   tainted?: true
+  /** Of a tainted session, the dream saw only what the user typed. */
+  userOnly?: true
 }
 
 /** One memory note (layer 2). */
@@ -36,6 +38,14 @@ export interface Note {
   supersedes?: string[]
   /** Global notes: the workspace notes this one generalizes. */
   derivedFrom?: Array<{ store: string; note: string }>
+  /** Since when every new session loads this note. */
+  loadedSince?: string
+  /** Sessions in which the user had to make this correction again although it was loaded. */
+  repeats?: string[]
+  /** When the note was reworded because it did not help. */
+  reworked?: string
+  /** It did not help after rewording either: still searchable, no longer loaded into every session. */
+  unhelpful?: true
 }
 
 /** One wiki page (layer 3). */
@@ -70,6 +80,10 @@ export interface Candidate {
   sessionId: string
   seqs: number[]
   tainted: boolean
+  /** Of a tainted session, only what the user typed was read. */
+  userOnly?: true
+  /** When the session started (ms). */
+  startedAt?: number
 }
 
 /** Dream lifecycle, mirroring Anthropic's dreams API. */
@@ -131,4 +145,6 @@ export interface DreamStats {
   retries?: number
   /** Notes a tidy pass rewrote as rules. */
   reworded?: number
+  /** Loaded corrections the user had to repeat. */
+  repeated?: number
 }

@@ -51,7 +51,7 @@ function cleanText(value: unknown): string {
  * user's, else agent if any is the agent's, else tool). Citations outside
  * the chunk are dropped; a candidate without one is dropped.
  */
-export function parseCandidates(value: unknown, chunk: readonly TranscriptLine[], session: { sessionId: string; tainted: boolean }): Candidate[] {
+export function parseCandidates(value: unknown, chunk: readonly TranscriptLine[], session: { sessionId: string; tainted: boolean; userOnly?: boolean; startedAt?: number }): Candidate[] {
   if (!isRecord(value) || !Array.isArray(value.candidates)) throw new Error('expected {"candidates":[...]}')
   const speakers = new Map(chunk.map((line) => [line.seq, line.speaker]))
   const result: Candidate[] = []
@@ -64,7 +64,7 @@ export function parseCandidates(value: unknown, chunk: readonly TranscriptLine[]
     const cited = new Set(seqs.map((seq) => speakers.get(seq)))
     const speaker: Speaker = cited.has('user') ? 'user' : cited.has('agent') ? 'agent' : 'tool'
     const confidence = typeof raw.confidence === 'number' && raw.confidence >= 0 && raw.confidence <= 1 ? raw.confidence : 0.5
-    result.push({ id: '', text, kind: raw.kind, speaker, confidence, sessionId: session.sessionId, seqs: [...new Set(seqs)], tainted: session.tainted })
+    result.push({ id: '', text, kind: raw.kind, speaker, confidence, sessionId: session.sessionId, seqs: [...new Set(seqs)], tainted: session.tainted, ...(session.userOnly === true ? { userOnly: true as const } : {}), ...(session.startedAt === undefined ? {} : { startedAt: session.startedAt }) })
   }
   return result
 }
@@ -101,12 +101,15 @@ export interface ConsolidationResult {
   notes: Note[]
   rejected: Rejection[]
   counts: { added: number; updated: number; merged: number; dropped: number; confirmed: number; reworded: number }
+  /** Notes whose correction the user had to repeat although it was loaded. */
+  repeated: string[]
 }
 
 function sourcesOf(candidates: readonly Candidate[]): NoteSource[] {
   const bySession = new Map<string, NoteSource>()
   for (const candidate of candidates) {
-    const source = bySession.get(candidate.sessionId) ?? { sessionId: candidate.sessionId, seqs: [], ...(candidate.tainted ? { tainted: true as const } : {}) }
+    const source: NoteSource = bySession.get(candidate.sessionId) ?? { sessionId: candidate.sessionId, seqs: [], ...(candidate.tainted ? { tainted: true as const } : {}), ...(candidate.userOnly ? { userOnly: true as const } : {}) }
+    if (candidate.tainted && candidate.userOnly !== true) delete source.userOnly
     source.seqs = [...new Set([...source.seqs, ...candidate.seqs])].sort((a, b) => a - b)
     bySession.set(candidate.sessionId, source)
   }
@@ -120,7 +123,11 @@ function mergeSources(a: readonly NoteSource[], b: readonly NoteSource[]): NoteS
     if (existing === undefined) bySession.set(source.sessionId, { ...source, seqs: [...source.seqs] })
     else {
       existing.seqs = [...new Set([...existing.seqs, ...source.seqs])].sort((x, y) => x - y)
+      // Safe only when every tainted part of the evidence was the user's own typing.
+      const userOnly = (existing.tainted !== true || existing.userOnly === true) && (source.tainted !== true || source.userOnly === true)
       if (source.tainted) existing.tainted = true
+      if (existing.tainted === true && userOnly) existing.userOnly = true
+      else delete existing.userOnly
     }
   }
   return [...bySession.values()]
@@ -141,6 +148,17 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
   const byCandidate = new Map(candidates.map((candidate) => [candidate.id, candidate]))
   const rejected: Rejection[] = []
   const counts = { added: 0, updated: 0, merged: 0, dropped: 0, confirmed: 0, reworded: 0 }
+  const repeated = new Set<string>()
+  /** The user corrected the agent on something the session had loaded. */
+  const noteRepeat = (note: Note, cited: readonly Candidate[]): boolean => {
+    if (note.loadedSince === undefined) return false
+    const since = Date.parse(note.reworked !== undefined && note.reworked > note.loadedSince ? note.reworked : note.loadedSince)
+    const again = cited.filter((candidate) => candidate.speaker === 'user' && candidate.kind === 'correction' && candidate.startedAt !== undefined && candidate.startedAt > since && note.repeats?.includes(candidate.sessionId) !== true)
+    if (again.length === 0) return false
+    note.repeats = [...new Set([...(note.repeats ?? []), ...again.map((candidate) => candidate.sessionId)])]
+    repeated.add(note.id)
+    return true
+  }
   const reject = (op: Op, reason: string): void => { rejected.push({ op, reason }) }
   const evidence = (op: Op, list: readonly string[]): Candidate[] | undefined => {
     const found = list.map((id) => byCandidate.get(id))
@@ -174,6 +192,7 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
         if (note === undefined) { reject(op, 'unknown note'); break }
         const cited = evidence(op, op.candidates)
         if (cited === undefined) break
+        noteRepeat(note, cited)
         note.sources = mergeSources(note.sources, sourcesOf(cited))
         note.lastConfirmed = now
         if (cited.some((candidate) => candidate.speaker === 'user')) note.trust = 'user'
@@ -189,6 +208,10 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
         const trust = cited.some((candidate) => candidate.speaker === 'user') ? 'user' : note.trust
         const problem = lintNoteText(op.text, trust)
         if (problem !== undefined) { reject(op, problem); break }
+        // New content from the user is itself the rework, and gets a fresh chance.
+        if (noteRepeat(note, cited)) note.reworked = now
+        if (note.loadedSince !== undefined) note.loadedSince = now
+        delete note.unhelpful
         note.text = op.text
         note.trust = trust
         note.sources = mergeSources(note.sources, sourcesOf(cited))
@@ -220,8 +243,13 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
           lastConfirmed: parts.map((note) => note.lastConfirmed).sort().at(-1) ?? now,
           // Transitive, so links to earlier ids (skill history, global notes) survive merges.
           supersedes: [...new Set(parts.flatMap((note) => [note.id, ...(note.supersedes ?? [])]))],
+          ...(parts.every((note) => note.loadedSince !== undefined) ? { loadedSince: parts.map((note) => note.loadedSince as string).sort().at(-1) as string } : {}),
+          ...(parts.some((note) => note.repeats !== undefined) ? { repeats: [...new Set(parts.flatMap((note) => note.repeats ?? []))] } : {}),
+          ...(parts.some((note) => note.reworked !== undefined) ? { reworked: parts.map((note) => note.reworked ?? '').sort().at(-1) as string } : {}),
+          ...(parts.some((note) => note.unhelpful) ? { unhelpful: true as const } : {}),
         })
-        for (const note of parts) byId.delete(note.id)
+        if (parts.some((note) => repeated.has(note.id))) repeated.add(id)
+        for (const note of parts) { byId.delete(note.id); repeated.delete(note.id) }
         counts.merged += 1
         break
       }
@@ -248,7 +276,7 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
       }
     }
   }
-  return { notes: [...byId.values()], rejected, counts }
+  return { notes: [...byId.values()], rejected, counts, repeated: [...repeated].filter((id) => byId.has(id)) }
 }
 
 /** Whether a single-session note is still fresh enough to load (multi-session notes always are). */
@@ -258,7 +286,7 @@ export function fresh(note: Note, now: string = new Date().toISOString()): boole
 
 /** Whether a note may be loaded into every session. */
 export function injectable(note: Note): boolean {
-  if (!INJECT_KINDS.includes(note.kind)) return false
+  if (!INJECT_KINDS.includes(note.kind) || note.unhelpful === true) return false
   if (note.trust === 'user') return true
   return distinctSessions(note.sources.filter((source) => source.tainted !== true)) >= INFERRED_INJECT_SESSIONS
 }

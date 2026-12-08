@@ -42,7 +42,8 @@ global (all workspaces): applied as v4
 - **Fully automatic.** Once a day, after you've been idle for 20 minutes, a dream reads each workspace's new sessions and updates its memory. You get a desktop notification when something changed.
 - **Rules, not a diary.** Memory is short rules for the agent ("When …, …"), with every note citing the sessions it came from. A small block of the best ones is loaded into every new conversation.
 - **Learns across projects.** A preference you state in two or more workspaces becomes one global note.
-- **Drafts skills for you.** Procedures you repeat become `SKILL.md` drafts, used only after you approve them.
+- **Makes skills by itself.** Procedures you repeat become skills that new sessions can use, after checks in code. Later dreams improve them, and skills nobody uses are archived. Say "make a skill from this chat" to get one right away.
+- **Checks that memory helps.** When you have to repeat a correction that was loaded, its note is reworded; if that doesn't help either, it stops taking space in every session.
 - **Safe with hostile content.** Sessions that read web pages or tool output contribute only what *you* typed. The model proposes; code decides.
 - **Every change is a version.** Readable diffs, the last 20 versions kept, `/dream rollback` at any time.
 
@@ -81,7 +82,7 @@ flowchart LR
   e --> c["<b>Consolidate</b><br/>checked by code,<br/>tidied, wiki updated"]
   c --> i["<b>Choose</b> what<br/>every session loads"]
   i --> v[("<b>New version</b><br/>diff + report")]
-  c -. "repeated procedures" .-> k["<b>Skill drafts</b><br/>wait for you"]
+  c -. "repeated procedures" .-> k["<b>Skills</b><br/>checked by code,<br/>improved, archived"]
 ```
 
 Each step is one model call with no tools, and code checks every operation the model proposes before it is applied. After the workspaces, a **global pass** looks for preferences you stated in two or more of them and makes each one a single global note.
@@ -92,7 +93,7 @@ Each step is one model call with no tools, and code checks every operation the m
 | **Notes** | Short standalone facts, preferences, corrections, pitfalls and procedures. Each cites the sessions it came from and records whether you said it or the agent inferred it. |
 | **Wiki** | Topic pages that group related notes and cite them. |
 | **Loaded every session** | A small block (2 KiB by default, at most 4 KiB) added to every new conversation: global preferences first, then the workspace's own. |
-| **Skills** | `SKILL.md` drafts made from procedures you repeat. Used only after you approve them. |
+| **Skills** | `SKILL.md` guides made from procedures you repeat or from a chat you point at. The agent loads one when a task matches. |
 
 <details>
 <summary><b>Every pass in detail</b></summary>
@@ -101,14 +102,15 @@ Each step is one model call with no tools, and code checks every operation the m
 2. **Extract** candidate memories from each transcript, in chunks, written as rules for the agent ("When …, …") rather than descriptions of you or of an incident.
 3. **Consolidate**: the model proposes `add`, `confirm`, `update`, `merge` and `drop` operations, and code checks each one before it is applied.
 4. **Tidy**: near-duplicates are merged (including ones added in the same dream), and notes that describe you or narrate an incident are reworded as rules.
-5. **Wiki**: pages are rewritten when notes change.
-6. **Choose** which notes every session loads. Code decides, not the model:
+5. **Reword what didn't help**: a loaded correction you made again in a later session is reworded once. If you have to repeat it after that, it's no longer loaded into every session, but stays in memory.
+6. **Wiki**: pages are rewritten when notes change.
+7. **Choose** which notes every session loads. Code decides, not the model:
    - only preferences, corrections and pitfalls;
    - notes seen in several sessions come first;
    - at most 3 notes resting on a single session, and only while confirmed in the last 14 days;
    - near-duplicates are skipped;
    - everything stays within the byte cap.
-7. **Skills**: procedures from sessions that read no web or tool content are drafted as `SKILL.md` files for review.
+8. **Skills**: new procedures become `SKILL.md` files. When a procedure changes, or a new correction belongs to a live skill, the dream rewrites that skill and keeps the old version. Nothing is drafted for temporary folders.
 
 A workspace loads a global note once, instead of its own copy; a workspace note with project-specific detail stays. A global note is retired when fewer than two workspaces still back it, and one you remove with `/dream rollback global` is not promoted again.
 
@@ -121,10 +123,15 @@ The result is staged as a new version with a readable diff. In automatic mode it
 ```text
 /dream report                the latest automatic dream report
 /dream now                   run the automatic dream now, in the background
-/dream skills                skills drafted for this workspace
-/dream skills show <name>    read a drafted skill
-/dream skills approve <name> let new sessions use it
-/dream skills reject <name>  drop it for good
+/dream learn                 make a skill from this conversation
+/dream learn the deploy part the same, with a focus
+/dream skills                this workspace's skills: in use, waiting, archived
+/dream skills show <name>    read a skill
+/dream skills undo <name>    take back its last improvement, or the skill itself
+/dream skills restore <name> bring an archived skill back
+/dream skills pin <name>     never archive it (unpin: undo that)
+/dream skills approve <name> use a skill that waits or was rejected
+/dream skills reject <name>  stop using it for good
 /dream run                   dream about this workspace's sessions
 /dream run global            dream about every session
 /dream run focus on testing  steer what the dream looks for
@@ -137,7 +144,7 @@ The result is staged as a new version with a readable diff. In automatic mode it
 /dream memory [global]       what every session currently loads
 ```
 
-The agent also gets two read-only tools, `memory_search` and `memory_read`, for notes and wiki pages that aren't loaded into every session. To review each dream before it applies, set `auto.apply: false`.
+The agent also gets two read-only tools, `memory_search` and `memory_read`, for notes and wiki pages that aren't loaded into every session, and `dream_learn`, which makes a skill from the chat it's called in. To review each dream before it applies, set `auto.apply: false`.
 
 ## Safety
 
@@ -145,11 +152,13 @@ Dreams read transcripts that may contain hostile web pages, so the model only pr
 
 | Guarantee | How |
 |---|---|
-| **The agent can't edit memory** | Model tools can start a dream and read memory and reports. Applying, discarding and rolling back happen only in the automatic run or through `/dream`, which only you can type. |
+| **The agent can't edit memory** | Model tools can start a dream, ask for a skill from the current chat, and read memory and reports. None of them takes the text of a note or skill. Applying, discarding and rolling back happen only in the automatic run or through `/dream`, which only you can type. |
 | **The model can't decide who said something** | A note counts as yours only if it cites a line you typed. A note supported only by tool output is quarantined, never stored. |
-| **Web content contributes only what you typed** | A session that used a browser, web fetch, web search, MCP or computer-use tool is tainted: only your own messages in it are read, nothing the agent or a tool said there is ever loaded into every session, and it never produces skills. |
+| **Web content contributes only what you typed** | A session that used a browser, web fetch, web search, MCP or computer-use tool is tainted: only your own messages in it are read, nothing the agent or a tool said there is ever loaded into every session, and a skill from it uses only your messages and says so. |
 | **The agent can't overrule you on a guess** | One inferred session can't change or remove a note you stated. An inferred note needs three untainted sessions before every session loads it. |
-| **Skills always wait for you** | Even with automatic apply, a drafted skill is offered only after `/dream skills approve <name>`. A rejected skill isn't drafted again. |
+| **Skills are checked before use** | Code refuses a skill that held a secret, reads like planted instructions, runs downloaded scripts, deletes home or system folders, works around approvals, or repeats a skill you have. A refused one waits, with the reason, for `/dream skills approve`. To approve every skill yourself, set `autoSkills: false`. |
+| **Your own skills come first** | Dreaming only ever changes skills it made. If you have a skill of the same name, yours is used. |
+| **Skill changes can be undone** | The report lists every new, improved and archived skill. Old versions are kept, archived skills can be restored, and an undone skill isn't drafted again. |
 | **Planted instructions are refused** | Notes that read like instructions planted in a transcript are rejected, and so are URLs with query strings. |
 | **Secrets are redacted** | API keys, tokens, private keys, `password=` and card-like numbers are removed before any model call and again in every note. |
 | **It stays out of your way** | Automatic dreams wait for 20 idle minutes, pause between workspaces if you start working, and `/dream now` returns at once. |
@@ -184,7 +193,9 @@ Set these in `cordis.patch.yml` or in the profile's plugin settings.
 | `auto.idleMinutes` | 20 | dream only after no session activity for this long; 0 to ignore activity |
 | `auto.global` | true | promote preferences stated in two or more workspaces to global memory |
 | `auto.notify` | true | desktop notification (macOS, or `notify-send` on Linux) when a report has news |
-| `skills` | true | draft skills from repeated procedures |
+| `skills` | true | make skills from repeated procedures |
+| `autoSkills` | true | use skills that pass the checks without asking, and improve them; false leaves them for `/dream skills approve` |
+| `archiveSkillsAfterDays` | 30 | archive a skill no session used for this long; 0 to keep all |
 | `import.claudeCode` | false | also dream Claude Code transcripts from `~/.claude/projects` |
 | `import.codex` | false | also dream Codex transcripts from `~/.codex/sessions` |
 | `import.days` | 14 | only transcripts changed in this many days |

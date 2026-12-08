@@ -44,7 +44,7 @@ describe('the plugin', () => {
     // A second DSH process on the same memory (another profile, or dsh-remote's copy on a host).
     const other = fakeContext({ sessionQuery: new FakeSessions([]) })
     await plugin.apply(other.ctx as never, config)
-    expect([...fake.tools.keys()].sort()).toEqual(['dream_diff', 'dream_report', 'dream_run', 'dream_status', 'memory_read', 'memory_search'])
+    expect([...fake.tools.keys()].sort()).toEqual(['dream_diff', 'dream_learn', 'dream_report', 'dream_run', 'dream_status', 'memory_read', 'memory_search'])
 
     const exec = { agent: { id: 's-now', session: { header: { cwd: '/w' } } } }
     const started = await fake.tools.get('dream_run')?.execute({}, exec)

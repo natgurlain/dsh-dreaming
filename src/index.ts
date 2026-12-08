@@ -20,8 +20,10 @@ import { AutoDreamer } from './auto.ts'
 import { Dreamer } from './dreamer.ts'
 import { isLlmLike, type ModelChoice } from './llm.ts'
 import { MemoryStore } from './store.ts'
+import { SkillBook } from './skill-book.ts'
 import { registerTools } from './tools.ts'
-import { lastActivity, notifyDesktop, registerSkillProvider, type SkillsServiceLike } from './host.ts'
+import { existsSync } from 'node:fs'
+import { lastActivity, notifyDesktop, otherSkills, registerSkillProvider, type SkillsServiceLike } from './host.ts'
 import { followStores } from './follow.ts'
 import { CombinedSessions, TranscriptSessions } from './import.ts'
 import { homedir } from 'node:os'
@@ -32,6 +34,7 @@ import type { TaintPolicy } from './pipeline/render.ts'
 export { MemoryStore, storeFor, renderInjected } from './store.ts'
 export { Dreamer } from './dreamer.ts'
 export { AutoDreamer } from './auto.ts'
+export { SkillBook } from './skill-book.ts'
 export { runDream } from './pipeline/run.ts'
 export { replay } from './replay.ts'
 export type * from './types.ts'
@@ -54,6 +57,8 @@ export interface Config {
   root?: string
   auto?: { enabled?: boolean; intervalHours?: number; apply?: boolean; startDelayMinutes?: number; retryAfterMinutes?: number; idleMinutes?: number; global?: boolean; notify?: boolean }
   skills?: boolean
+  autoSkills?: boolean
+  archiveSkillsAfterDays?: number
   import?: { claudeCode?: boolean; codex?: boolean; days?: number; claudeHome?: string; codexHome?: string }
 }
 
@@ -85,7 +90,9 @@ export const Config: z<Config, ResolvedConfig> = z.object({
     global: z.boolean().default(true).description('Promote preferences stated in two or more workspaces to global memory.'),
     notify: z.boolean().default(true).description('Show a desktop notification when a report has news.'),
   }).default({ enabled: true, intervalHours: 24, apply: true, startDelayMinutes: 10, retryAfterMinutes: 60, idleMinutes: 20, global: true, notify: true }),
-  skills: z.boolean().default(true).description('Draft skills from recurring procedures; they wait for /dream skills approve.'),
+  skills: z.boolean().default(true).description('Draft skills from recurring procedures.'),
+  autoSkills: z.boolean().default(true).description('Use drafted skills that pass the checks without asking, and improve them in later dreams. Off: they wait for /dream skills approve.'),
+  archiveSkillsAfterDays: z.number().step(1).min(0).default(30).description('Archive a skill no session used for this many days; /dream skills restore brings it back (0: never).'),
   import: z.object({
     claudeCode: z.boolean().default(false).description('Also dream Claude Code transcripts (~/.claude/projects).'),
     codex: z.boolean().default(false).description('Also dream Codex transcripts (~/.codex/sessions).'),
@@ -123,8 +130,20 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
     if (dsh === undefined) return undefined
     return imported === undefined ? dsh : new CombinedSessions(dsh, imported)
   }
+  const warn = (message: string): void => {
+    try { ctx.logger('dreaming').warn(message) } catch { console.warn(`[dreaming] ${message}`) }
+  }
+  const skillService = ctx.get('skills' as never) as SkillsServiceLike | undefined
+  let invalidateSkills = (): void => {}
+  const book = new SkillBook(store, { auto: config.autoSkills, archiveAfterDays: config.archiveSkillsAfterDays }, {
+    others: (cwd) => otherSkills(skillService, cwd),
+    changed: () => invalidateSkills(),
+  })
+  // dsh-remote keeps a copy of another machine's memory here: changes to it would be overwritten.
+  const copied = (): boolean => root === dshHomePath('dreaming') && existsSync(dshHomePath('remote-sync', 'memory.json'))
   const dreamer = new Dreamer({
     store,
+    book,
     settings: {
       maxSessions: config.maxSessionsPerDream,
       taintPolicy: config.taintPolicy,
@@ -149,9 +168,10 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
   await dreamer.init()
   ctx.effect(() => () => { void dreamer.stop() }, 'dreaming: running dreams')
   // Another process may write this memory (another profile, or dsh-remote's copy on an SSH host).
-  ctx.effect(() => followStores(root, (key) => dreamer.refresh(key), (message) => {
-    try { ctx.logger('dreaming').warn(message) } catch { console.warn(`[dreaming] ${message}`) }
-  }), 'dreaming: memory on disk')
+  ctx.effect(() => followStores(root, async (key) => {
+    invalidateSkills()
+    await dreamer.refresh(key)
+  }, warn), 'dreaming: memory on disk')
 
   const auto = new AutoDreamer(dreamer, store, sessions, {
     enabled: config.auto.enabled,
@@ -166,18 +186,9 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
   }, {
     lastActivity: () => lastActivity(dshHomePath('sessions')),
     notify: notifyDesktop,
-    log: (message) => {
-      try {
-        ctx.logger('dreaming').warn(message)
-      } catch {
-        console.warn(`[dreaming] ${message}`)
-      }
-    },
+    log: warn,
+    ...(config.skills ? { book } : {}),
   })
-  ctx.effect(() => {
-    auto.start()
-    return () => { void auto.stop() }
-  }, 'dreaming: automatic dreams')
 
   const cwdOf = async (sessionId: string | undefined): Promise<string | undefined> => {
     if (sessionId === undefined) return undefined
@@ -196,23 +207,26 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
   }
 
   ctx.effect(() => {
-    const disposers = registerTools((tool: ToolDefinition) => ctx.tools.register(tool), dreamer, store, caller, auto)
+    const disposers = registerTools((tool: ToolDefinition) => ctx.tools.register(tool), dreamer, store, caller, auto, copied)
     return () => { for (const dispose of disposers) dispose() }
   }, 'dreaming: tools')
 
-  const skillService = ctx.get('skills' as never) as SkillsServiceLike | undefined
-  let invalidateSkills = (): void => {}
   if (config.skills && typeof skillService?.registerProvider === 'function') {
     ctx.effect(() => {
-      const provider = registerSkillProvider(skillService, store)
+      const provider = registerSkillProvider(skillService, store, (key, skill) => { void book.used(key, skill).catch((error: unknown) => warn(`skill use not recorded: ${String(error)}`)) })
       invalidateSkills = provider.invalidate
       return provider.dispose
     }, 'dreaming: skill provider')
   }
+  // After the provider, so skills that go live right away reach it.
+  ctx.effect(() => {
+    auto.start()
+    return () => { void auto.stop() }
+  }, 'dreaming: automatic dreams')
 
   const commands = ctx.get('commands' as never) as CommandRegistryLike | undefined
   if (commands !== undefined) {
-    ctx.effect(() => registerCommand(commands, { dreamer, store, cwdOf, auto, invalidateSkills: () => invalidateSkills() }) ?? (() => undefined), 'dreaming: /dream command')
+    ctx.effect(() => registerCommand(commands, { dreamer, store, cwdOf, auto, book, copied, notify: notifyDesktop }) ?? (() => undefined), 'dreaming: /dream command')
   }
 
   const systemPrompt = ctx.get('systemPrompt' as never) as { context(entry: { name: string; order: number; interpolate: boolean; text: (context: { agent?: AgentLike }) => string }): () => void } | undefined

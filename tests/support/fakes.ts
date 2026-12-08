@@ -4,19 +4,19 @@ import { join } from 'node:path'
 import type { LlmLike } from '../../src/llm.ts'
 import type { EventLike } from '../../src/pipeline/render.ts'
 import type { SessionHeaderLike, SessionQueryLike } from '../../src/pipeline/run.ts'
-import { CONSOLIDATE_SYSTEM, EXTRACT_SYSTEM, PROMOTE_SYSTEM, TIDY_SYSTEM, WIKI_SYSTEM } from '../../src/pipeline/prompts.ts'
-import { SKILL_SYSTEM } from '../../src/pipeline/skills.ts'
+import { CONSOLIDATE_SYSTEM, EXTRACT_SYSTEM, PROMOTE_SYSTEM, REWORK_SYSTEM, TIDY_SYSTEM, WIKI_SYSTEM } from '../../src/pipeline/prompts.ts'
+import { LEARN_SYSTEM, SKILL_SYSTEM } from '../../src/pipeline/skills.ts'
 import { GLOBAL_SYSTEM } from '../../src/pipeline/global.ts'
 
 export async function tempRoot(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'dsh-dreaming-'))
 }
 
-export type Pass = 'extract' | 'consolidate' | 'wiki' | 'promote' | 'tidy' | 'skills' | 'global'
+export type Pass = 'extract' | 'consolidate' | 'wiki' | 'promote' | 'tidy' | 'skills' | 'global' | 'rework' | 'learn'
 
-const SYSTEMS: Record<string, Pass> = { [EXTRACT_SYSTEM]: 'extract', [CONSOLIDATE_SYSTEM]: 'consolidate', [WIKI_SYSTEM]: 'wiki', [PROMOTE_SYSTEM]: 'promote', [TIDY_SYSTEM]: 'tidy', [SKILL_SYSTEM]: 'skills', [GLOBAL_SYSTEM]: 'global' }
+const SYSTEMS: Record<string, Pass> = { [EXTRACT_SYSTEM]: 'extract', [CONSOLIDATE_SYSTEM]: 'consolidate', [WIKI_SYSTEM]: 'wiki', [PROMOTE_SYSTEM]: 'promote', [TIDY_SYSTEM]: 'tidy', [SKILL_SYSTEM]: 'skills', [GLOBAL_SYSTEM]: 'global', [REWORK_SYSTEM]: 'rework', [LEARN_SYSTEM]: 'learn' }
 /** Answers for the passes a test does not care about: change nothing. */
-const NEUTRAL: Partial<Record<Pass, unknown>> = { tidy: { ops: [] }, skills: { skills: [] }, global: { groups: [] } }
+const NEUTRAL: Partial<Record<Pass, unknown>> = { tidy: { ops: [] }, skills: { skills: [] }, global: { groups: [] }, rework: { ops: [] }, learn: { skill: null, reason: 'nothing to learn' } }
 
 /** A model that answers each pass with a handler, and counts calls. */
 export class FakeLlm implements LlmLike {
