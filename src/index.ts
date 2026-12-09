@@ -25,7 +25,6 @@ import { registerTools } from './tools.ts'
 import { existsSync } from 'node:fs'
 import { lastActivity, notifyDesktop, otherSkills, registerSkillProvider, type SkillsServiceLike } from './host.ts'
 import { followStores } from './follow.ts'
-import { exportSkills, registerClaudeCodeSkills, SkillExporter } from './claude-skills.ts'
 import { GitBackup } from './backup.ts'
 import { CombinedSessions, TranscriptSessions } from './import.ts'
 import { homedir } from 'node:os'
@@ -62,15 +61,13 @@ export interface Config {
   autoSkills?: boolean
   archiveSkillsAfterDays?: number
   shareSkills?: boolean
-  claudeCodeSkills?: { export?: boolean; import?: boolean; dir?: string }
   backup?: { git?: { enabled?: boolean; remote?: string; branch?: string } }
   import?: { claudeCode?: boolean; codex?: boolean; days?: number; claudeHome?: string; codexHome?: string }
 }
 
-export type ResolvedConfig = Required<Omit<Config, 'model' | 'root' | 'auto' | 'import' | 'claudeCodeSkills' | 'backup'>> & Pick<Config, 'model' | 'root'> & {
+export type ResolvedConfig = Required<Omit<Config, 'model' | 'root' | 'auto' | 'import' | 'backup'>> & Pick<Config, 'model' | 'root'> & {
   backup: { git: Required<NonNullable<NonNullable<Config['backup']>['git']>> }
   auto: Required<NonNullable<Config['auto']>>
-  claudeCodeSkills: Required<Omit<NonNullable<Config['claudeCodeSkills']>, 'dir'>> & Pick<NonNullable<Config['claudeCodeSkills']>, 'dir'>
   import: Required<Omit<NonNullable<Config['import']>, 'claudeHome' | 'codexHome'>> & Pick<NonNullable<Config['import']>, 'claudeHome' | 'codexHome'>
 }
 
@@ -101,11 +98,6 @@ export const Config: z<Config, ResolvedConfig> = z.object({
   autoSkills: z.boolean().default(true).description('Use drafted skills that pass the checks without asking, and improve them in later dreams. Off: they wait for /dream skills approve.'),
   archiveSkillsAfterDays: z.number().step(1).min(0).default(30).description('Archive a skill no session used for this many days; /dream skills restore brings it back (0: never).'),
   shareSkills: z.boolean().default(true).description('Move a workspace skill that fits any project to global memory, so every workspace can use it. /dream skills undo moves it back.'),
-  claudeCodeSkills: z.object({
-    export: z.boolean().default(true).description('Copy every global skill to Claude Code as dsh-<name>, and keep the copies in step.'),
-    import: z.boolean().default(true).description('Offer your own Claude Code skills (~/.claude/skills) to DSH, read-only.'),
-    dir: z.string().description('Claude Code\'s skill folder; defaults to ~/.claude/skills.'),
-  }).default({ export: true, import: true }),
   backup: z.object({
     git: z.object({
       enabled: z.boolean().default(true).description('Keep the memory folder in a git repository and commit after every change.'),
@@ -157,16 +149,11 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
   let invalidateSkills = (): void => {}
   // dsh-remote keeps a copy of another machine's memory here: changes to it would be overwritten.
   const copied = (): boolean => root === dshHomePath('dreaming') && existsSync(dshHomePath('remote-sync', 'memory.json'))
-  const claudeSkillsDir = config.claudeCodeSkills.dir ?? join(homedir(), '.claude', 'skills')
-  // A copy of another machine's memory exports nothing: that machine does.
-  const exporter = config.skills && config.claudeCodeSkills.export
-    ? new SkillExporter(async () => { if (!copied()) await exportSkills(store, claudeSkillsDir, join(root, 'claude-code-export.json')) }, warn)
-    : undefined
   // A copy of another machine's memory is backed up there, not here.
   const backup = new GitBackup(root, config.backup.git, warn, copied)
   const book = new SkillBook(store, { auto: config.autoSkills, archiveAfterDays: config.archiveSkillsAfterDays }, {
     others: (cwd) => otherSkills(skillService, cwd),
-    changed: () => { invalidateSkills(); exporter?.schedule(); backup.schedule() },
+    changed: () => { invalidateSkills(); backup.schedule() },
   })
   ctx.effect(() => () => { void backup.stop() }, 'dreaming: memory backup')
   const dreamer = new Dreamer({
@@ -198,19 +185,9 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
   // Another process may write this memory (another profile, or dsh-remote's copy on an SSH host).
   ctx.effect(() => followStores(root, async (key) => {
     invalidateSkills()
-    if (key === 'global') exporter?.schedule()
     backup.schedule()
     await dreamer.refresh(key)
   }, warn), 'dreaming: memory on disk')
-  if (exporter !== undefined) {
-    ctx.effect(() => {
-      exporter.schedule()
-      return () => { void exporter.stop() }
-    }, 'dreaming: skills copied to Claude Code')
-  }
-  if (config.claudeCodeSkills.import && typeof skillService?.registerProvider === 'function') {
-    ctx.effect(() => registerClaudeCodeSkills(skillService, claudeSkillsDir), 'dreaming: Claude Code skills')
-  }
 
   const auto = new AutoDreamer(dreamer, store, sessions, {
     enabled: config.auto.enabled,
