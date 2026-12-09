@@ -49,7 +49,7 @@ export interface SkillUse {
   local?: true
 }
 
-export type SkillAction = 'live' | 'updated' | 'shared' | 'held' | 'archived' | 'dropped'
+export type SkillAction = 'live' | 'updated' | 'shared' | 'unshared' | 'held' | 'archived' | 'dropped'
 export interface SkillEvent { at: string; store: StoreRef; name: string; action: SkillAction; detail: string }
 
 type Usage = Record<string, Record<string, SkillUse>>
@@ -319,6 +319,7 @@ export class SkillBook {
    * without asking the model; skills from temporary folders are never moved.
    */
   async shareCandidates(): Promise<Array<{ store: StoreRef & { cwd: string }; skill: SkillDraft }>> {
+    await this.recheckShared()
     const candidates: Array<{ store: StoreRef & { cwd: string }; skill: SkillDraft }> = []
     for (const ref of await this.store.stores()) {
       const cwd = ref.cwd
@@ -368,6 +369,24 @@ export class SkillBook {
       this.host.changed?.()
       return true
     })
+  }
+
+  /**
+   * Skills moved to every workspace that today's checks would have kept in
+   * their workspace go back there, unless improved since they moved.
+   */
+  async recheckShared(): Promise<string[]> {
+    const moved: string[] = []
+    for (const { state: _state, ...skill } of await this.store.skills(GLOBAL.key, 'approved')) {
+      const from = skill.from
+      if (from === undefined || (skill.version ?? 1) !== from.version) continue
+      const detail = localDetail(skill, from.cwd)
+      if (detail === undefined) continue
+      await this.unshare(skill)
+      await this.log({ key: from.store, cwd: from.cwd }, skill.name, 'unshared', `${detail}, so it is back in its workspace only.`)
+      moved.push(skill.name)
+    }
+    return moved
   }
 
   /** Put a skill moved to every workspace back into the workspace it came from, for good. */

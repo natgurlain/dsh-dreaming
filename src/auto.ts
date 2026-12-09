@@ -309,7 +309,7 @@ export class AutoDreamer {
   }
 }
 
-const SKILL_WORDS: Record<SkillAction, string> = { live: 'New skills, in use now', updated: 'Improved skills', shared: 'Now in every workspace', held: 'Not used, because a check failed', archived: 'Archived', dropped: 'Dropped' }
+const SKILL_WORDS: Record<SkillAction, string> = { live: 'New skills, in use now', updated: 'Improved skills', shared: 'Now in every workspace', unshared: 'Back in one workspace', held: 'Not used, because a check failed', archived: 'Archived', dropped: 'Dropped' }
 
 /** What happened to skills since the last report. */
 export function renderSkillEvents(events: readonly SkillEvent[]): string[] {

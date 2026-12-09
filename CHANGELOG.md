@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- **House rules stay in their project.** A skill that says when to ask the user for approval, or when to commit, push or merge, is no longer moved to every workspace, even when it names nothing of its project: one project's "don't commit unless asked" is wrong for another. The model is told the same.
+- **Project names of SSH host folders.** A workspace mirrored from an SSH host (`~/.dsh/remote/<host>/workspaces/home_me_repos_undertow`) is known by the host folder's name (`undertow`), so a skill that names it stays there.
+- **Moves checked again.** Before each share check, a skill moved to every workspace that today's checks would have kept goes back to its workspace and stays there; the report lists it under "Back in one workspace". A skill improved since its move is left alone.
+
 ## 0.5.0
 
 - **Skills for every workspace** ([#7](https://github.com/natgurlain/dsh-dreaming/issues/7)). After the workspaces are dreamed, each live workspace skill is checked once per version. Code keeps it in its project when it names the project's folder or name, a folder on this computer, or one of the project's own scripts; the model judges the rest. A skill that fits any project moves to global memory with its old versions and a note of where it was learned, and that workspace's dreams still improve it. Skills global memory has, had or repeats stay where they are; skills from temporary folders never move. The report lists the moves under "Now in every workspace", and `/dream skills undo <name>` moves a skill back for good. Turn it off with `shareSkills: false`.

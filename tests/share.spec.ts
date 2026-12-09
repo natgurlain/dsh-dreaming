@@ -55,6 +55,39 @@ describe('skills that fit every workspace', () => {
     expect(localDetail(skill('x-y', { body: 'Look in src for the app code' }), '/Users/me/src')).toBeUndefined()
   })
 
+  it('knows the project of a workspace mirrored from another computer', () => {
+    const mirrored = '/Users/me/.dsh/remote/box/workspaces/home_me_repos_undertow'
+    expect(localDetail(skill('x-y', { body: 'The status doc in the undertow repo is stale.' }), mirrored)).toMatch(/names the project \(undertow\)/)
+    expect(localDetail(skill('pause-all-running-agents'), mirrored)).toBeUndefined()
+    // Only mirrored folders are split: my_tools is one name.
+    expect(localDetail(skill('x-y', { body: 'Use the tools folder.' }), '/Users/me/code/my_tools')).toBeUndefined()
+  })
+
+  it('keeps rules about approval and when to commit in their workspace', () => {
+    expect(localDetail(skill('x-y', { body: '1. Do not commit or push unless explicitly asked.' }), CWD)).toMatch(/commit or push/)
+    expect(localDetail(skill('x-y', { body: 'Never push to main without the maintainer approval.' }), CWD)).toMatch(/commit or push/)
+    expect(localDetail(skill('x-y', { body: 'Write the plan and wait for the user approval.' }), CWD)).toMatch(/approval/)
+    expect(localDetail(skill('paste-back-authorization-gate'), CWD)).toMatch(/approval/)
+    // Plain git steps are fine.
+    expect(localDetail(skill('x-y', { body: 'Commit each fix with a message that says why. Push before review.' }), CWD)).toBeUndefined()
+    expect(localDetail(skill('x-y', { body: 'Run the fast tests before you commit.' }), CWD)).toBeUndefined()
+  })
+
+  it('puts a shared skill that fails today\'s checks back in its workspace, and says so', async () => {
+    const book = makeBook()
+    await store.putSkill(W, 'approved', skill('hand-off-work', { body: '1. Do not commit or push unless explicitly asked.' }))
+    // It moved under older checks, as they would have moved it.
+    await store.moveSkillToStore(W.key, G, 'hand-off-work')
+    await store.putSkill(G, 'approved', { ...skill('hand-off-work', { body: '1. Do not commit or push unless explicitly asked.' }), from: { store: W.key, cwd: CWD, version: 1, at: new Date().toISOString() } })
+    expect(await names(G.key)).toContain('hand-off-work')
+    expect(await book.recheckShared()).toEqual(['hand-off-work'])
+    expect(await names(G.key)).not.toContain('hand-off-work')
+    expect(await names(W.key)).toContain('hand-off-work')
+    expect((await book.events()).at(-1)).toMatchObject({ name: 'hand-off-work', action: 'unshared' })
+    // Kept there: not asked about again.
+    expect((await book.shareCandidates()).map((entry) => entry.skill.name)).not.toContain('hand-off-work')
+  })
+
   it('moves a general skill to global memory with its history, asks once per version, and undo puts it back for good', async () => {
     const book = makeBook()
     await store.putSkill(W, 'approved', skill('pause-all-running-agents'))
