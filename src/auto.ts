@@ -62,6 +62,8 @@ export interface AutoHost {
   /** Moves workspace skills that fit any project to global memory. */
   shareSkills?(): Promise<DreamRecord | undefined>
   log?(message: string): void
+  /** The run is over and its report written. */
+  afterRun?(): void
 }
 
 /** How long to wait before checking again when the user is active. */
@@ -246,6 +248,7 @@ export class AutoDreamer {
     await writePrivate(join(this.store.root, 'reports', 'latest.md'), report)
     await writeJson(this.statePath(), { lastRunAt: startedAt, lastReport: reportPath, nextRunAt } satisfies AutoState)
     this.announce(dreams, skills, failed, paused)
+    this.host.afterRun?.()
     return { startedAt, finishedAt, dreams, ...(paused ? { paused: true as const } : {}), report, reportPath }
   }
 

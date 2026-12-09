@@ -26,6 +26,7 @@ import { existsSync } from 'node:fs'
 import { lastActivity, notifyDesktop, otherSkills, registerSkillProvider, type SkillsServiceLike } from './host.ts'
 import { followStores } from './follow.ts'
 import { exportSkills, registerClaudeCodeSkills, SkillExporter } from './claude-skills.ts'
+import { GitBackup } from './backup.ts'
 import { CombinedSessions, TranscriptSessions } from './import.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -62,10 +63,12 @@ export interface Config {
   archiveSkillsAfterDays?: number
   shareSkills?: boolean
   claudeCodeSkills?: { export?: boolean; import?: boolean; dir?: string }
+  backup?: { git?: { enabled?: boolean; remote?: string; branch?: string } }
   import?: { claudeCode?: boolean; codex?: boolean; days?: number; claudeHome?: string; codexHome?: string }
 }
 
-export type ResolvedConfig = Required<Omit<Config, 'model' | 'root' | 'auto' | 'import' | 'claudeCodeSkills'>> & Pick<Config, 'model' | 'root'> & {
+export type ResolvedConfig = Required<Omit<Config, 'model' | 'root' | 'auto' | 'import' | 'claudeCodeSkills' | 'backup'>> & Pick<Config, 'model' | 'root'> & {
+  backup: { git: Required<NonNullable<NonNullable<Config['backup']>['git']>> }
   auto: Required<NonNullable<Config['auto']>>
   claudeCodeSkills: Required<Omit<NonNullable<Config['claudeCodeSkills']>, 'dir'>> & Pick<NonNullable<Config['claudeCodeSkills']>, 'dir'>
   import: Required<Omit<NonNullable<Config['import']>, 'claudeHome' | 'codexHome'>> & Pick<NonNullable<Config['import']>, 'claudeHome' | 'codexHome'>
@@ -103,6 +106,13 @@ export const Config: z<Config, ResolvedConfig> = z.object({
     import: z.boolean().default(true).description('Offer your own Claude Code skills (~/.claude/skills) to DSH, read-only.'),
     dir: z.string().description('Claude Code\'s skill folder; defaults to ~/.claude/skills.'),
   }).default({ export: true, import: true }),
+  backup: z.object({
+    git: z.object({
+      enabled: z.boolean().default(true).description('Keep the memory folder in a git repository and commit after every change.'),
+      remote: z.string().default('').description('Push to this git remote after every commit (for example git@github.com:you/dsh-memory.git); empty keeps the history on this computer only.'),
+      branch: z.string().default('main').description('Branch to commit and push to.'),
+    }).default({ enabled: true, remote: '', branch: 'main' }),
+  }).default({ git: { enabled: true, remote: '', branch: 'main' } }),
   import: z.object({
     claudeCode: z.boolean().default(false).description('Also dream Claude Code transcripts (~/.claude/projects).'),
     codex: z.boolean().default(false).description('Also dream Codex transcripts (~/.codex/sessions).'),
@@ -152,10 +162,13 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
   const exporter = config.skills && config.claudeCodeSkills.export
     ? new SkillExporter(async () => { if (!copied()) await exportSkills(store, claudeSkillsDir, join(root, 'claude-code-export.json')) }, warn)
     : undefined
+  // A copy of another machine's memory is backed up there, not here.
+  const backup = new GitBackup(root, config.backup.git, warn, copied)
   const book = new SkillBook(store, { auto: config.autoSkills, archiveAfterDays: config.archiveSkillsAfterDays }, {
     others: (cwd) => otherSkills(skillService, cwd),
-    changed: () => { invalidateSkills(); exporter?.schedule() },
+    changed: () => { invalidateSkills(); exporter?.schedule(); backup.schedule() },
   })
+  ctx.effect(() => () => { void backup.stop() }, 'dreaming: memory backup')
   const dreamer = new Dreamer({
     store,
     book,
@@ -186,6 +199,7 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
   ctx.effect(() => followStores(root, async (key) => {
     invalidateSkills()
     if (key === 'global') exporter?.schedule()
+    backup.schedule()
     await dreamer.refresh(key)
   }, warn), 'dreaming: memory on disk')
   if (exporter !== undefined) {
@@ -212,6 +226,7 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
     lastActivity: () => lastActivity(dshHomePath('sessions')),
     notify: notifyDesktop,
     log: warn,
+    afterRun: () => { void backup.now('Dream run') },
     ...(config.skills ? { book } : {}),
     ...(config.skills && config.shareSkills ? { shareSkills: () => copied() ? Promise.resolve(undefined) : dreamer.shareSkills() } : {}),
   })

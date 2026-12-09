@@ -12,7 +12,7 @@ Once a day a dream reads your new sessions and turns them into reviewed, version
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.1%20to%200.2.3--alpha.4-success)
 
-[Quick start](#quick-start) · [How a dream works](#how-a-dream-works) · [Commands](#commands) · [Safety](#safety) · [Configuration](#configuration)
+[Quick start](#quick-start) · [How a dream works](#how-a-dream-works) · [Commands](#commands) · [Safety](#safety) · [Backup](#backup-and-other-computers) · [Configuration](#configuration)
 
 </div>
 
@@ -47,6 +47,7 @@ global (all workspaces): applied as v4
 - **Checks that memory helps.** When you have to repeat a correction that was loaded, its note is reworded; if that doesn't help either, it stops taking space in every session.
 - **Safe with hostile content.** Sessions that read web pages or tool output contribute only what *you* typed. The model proposes; code decides.
 - **Every change is a version.** Readable diffs, the last 20 versions kept, `/dream rollback` at any time.
+- **Backed up with git.** The memory folder keeps a git history, and is pushed to a private repository of yours if you set one. Another computer can start from it.
 
 The design follows what Anthropic describes for Claude Managed Agents in [The components of agent memory](https://anthropic.com/engineering/components-of-agent-memory) and the [dreams API](https://platform.claude.com/docs/en/managed-agents/dreams). The code is independent and runs on whatever model you use in DSH.
 
@@ -173,6 +174,34 @@ Dreams read transcripts that may contain hostile web pages, so the model only pr
 
 Memory lives in `~/.dsh/dreaming`, with directories created 0700 and files 0600.
 
+## Backup and other computers
+
+The memory folder is a git repository. A minute after memory or skills change, and after every automatic dream, what changed is committed. Nothing else is needed for a local history.
+
+- **What is left out**: the working files of dreams (transcript extracts and quarantined candidates), locks, temporary files, caches, and this computer's own schedule. See `.gitignore` in the memory folder.
+- **No secrets**: every changed file goes through the same redaction as dreams. A file it would change is not committed, and the log says which.
+- **Never asks**: git runs without prompts, SSH in batch mode, without commit signing or hooks. If a push fails (offline, no key), the commit stays and the next backup pushes it.
+
+To keep a copy elsewhere, make a **private** repository and set it as the remote:
+
+```yaml
+- id: dreaming
+  name: '@natgurlain/dsh-dreaming'
+  config:
+    backup:
+      git:
+        remote: git@github.com:natgurlain/dsh-memory.git
+```
+
+**On another computer**, before DSH runs dsh-dreaming there (quit DSH, and move any existing `~/.dsh/dreaming` aside):
+
+```sh
+git clone git@github.com:natgurlain/dsh-memory.git ~/.dsh/dreaming
+chmod -R go-rwx ~/.dsh/dreaming
+```
+
+Then install the plugin and start DSH. Global memory and global skills work everywhere. A workspace's memory belongs to its folder path, so a project gets its memory when it lives at the same path as before. Two computers should not push to the same branch: give the second one its own, for example `branch: laptop`, or set no remote there.
+
 ## Configuration
 
 Set these in `cordis.patch.yml` or in the profile's plugin settings.
@@ -204,6 +233,9 @@ Set these in `cordis.patch.yml` or in the profile's plugin settings.
 | `claudeCodeSkills.export` | true | copy global skills to Claude Code as `dsh-<name>` |
 | `claudeCodeSkills.import` | true | offer your own Claude Code skills to DSH, read-only |
 | `claudeCodeSkills.dir` | `~/.claude/skills` | Claude Code's skill folder |
+| `backup.git.enabled` | true | keep the memory folder in git and commit after every change |
+| `backup.git.remote` | empty | push here after every commit; empty keeps the history on this computer |
+| `backup.git.branch` | `main` | branch to commit and push to |
 | `import.claudeCode` | false | also dream Claude Code transcripts from `~/.claude/projects` |
 | `import.codex` | false | also dream Codex transcripts from `~/.codex/sessions` |
 | `import.days` | 14 | only transcripts changed in this many days |
