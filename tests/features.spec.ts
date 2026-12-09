@@ -6,7 +6,6 @@ import { runCommand } from '../src/command.ts'
 import { Dreamer } from '../src/dreamer.ts'
 import { SkillBook } from '../src/skill-book.ts'
 import { registerSkillProvider, type SkillsServiceLike } from '../src/host.ts'
-import { CombinedSessions, parseClaudeCode, parseCodex, TranscriptSessions } from '../src/import.ts'
 import { applyOps, chooseInjected, parseOps, SINGLE_SESSION_SLOTS } from '../src/pipeline/consolidate.ts'
 import { applyGroups } from '../src/pipeline/global.ts'
 import { isTainted } from '../src/pipeline/render.ts'
@@ -218,57 +217,5 @@ describe('6. notification', () => {
     expect(shown).toEqual(['DSH dreaming: Updated memory for 1 workspace. /dream report for details.'])
     await auto.runNow()
     expect(shown).toHaveLength(1)
-  })
-})
-
-describe('7. Claude Code and Codex transcripts', () => {
-  const claude = [
-    { type: 'user', cwd: '/proj', sessionId: 'abc', timestamp: '2026-11-20T10:00:00Z', message: { role: 'user', content: 'Always use pnpm here.' } },
-    { type: 'user', isMeta: true, message: { content: '<command-name>/clear</command-name>' } },
-    { type: 'user', message: { content: '<system-reminder>injected</system-reminder>' } },
-    { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'hmm' }, { type: 'text', text: 'Will do.' }, { type: 'tool_use', name: 'WebFetch', input: { url: 'https://x' } }] } },
-    { type: 'user', message: { content: [{ type: 'tool_result', content: [{ type: 'text', text: 'page text' }] }] } },
-    { type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'subagent' }] } },
-  ].map((line) => JSON.stringify(line)).join('\n')
-  const codex = [
-    { type: 'session_meta', payload: { id: 'xyz', cwd: '/proj', timestamp: '2026-11-21T10:00:00Z' } },
-    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>cwd</environment_context>' }] } },
-    { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Prefer small commits.' }] } },
-    { type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: '{"cmd":"ls"}' } },
-    { type: 'response_item', payload: { type: 'function_call_output', output: 'a b' } },
-    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] } },
-  ].map((line) => JSON.stringify(line)).join('\n')
-
-  it('keeps only typed user messages and taints web tools', () => {
-    const events = parseClaudeCode(claude)
-    expect(events.map((e) => e.type)).toEqual(['user/message', 'assistant/message', 'tool/call', 'tool/result'])
-    expect(isTainted(events)).toBe(true)
-    const codexEvents = parseCodex(codex)
-    expect(codexEvents.map((e) => e.type)).toEqual(['user/message', 'tool/call', 'tool/result', 'assistant/message'])
-    expect(isTainted(codexEvents)).toBe(false)
-  })
-
-  it('lists recent transcripts per workspace and routes reads by id', async () => {
-    const home = await tempRoot()
-    await mkdir(join(home, 'claude', 'projects', '-proj'), { recursive: true })
-    await writeFile(join(home, 'claude', 'projects', '-proj', 'abc.jsonl'), claude)
-    await writeFile(join(home, 'claude', 'projects', '-proj', 'old.jsonl'), claude.replace('"abc"', '"old"'))
-    const old = new Date(Date.now() - 30 * 86_400_000)
-    await utimes(join(home, 'claude', 'projects', '-proj', 'old.jsonl'), old, old)
-    await mkdir(join(home, 'codex', 'sessions', '2026', '11', '21'), { recursive: true })
-    await writeFile(join(home, 'codex', 'sessions', '2026', '11', '21', 'rollout-1.jsonl'), codex)
-    const imported = new TranscriptSessions({ claudeCode: true, codex: true, days: 14, claudeHome: join(home, 'claude'), codexHome: join(home, 'codex') })
-    const dsh = new FakeSessions([session('dsh-1', '/proj', 1, [ev.user('From DSH.')])])
-    const combined = new CombinedSessions(dsh, imported)
-    expect((await combined.filterSessions([{ kind: 'cwd', values: ['/proj'] }])).map((s) => s.header.id).sort()).toEqual(['claude-code:abc', 'codex:xyz', 'dsh-1'])
-    expect((await combined.readSession('codex:xyz')).events.some((e) => JSON.stringify(e.data).includes('Prefer small commits.'))).toBe(true)
-    expect((await combined.readSession('dsh-1')).events).toHaveLength(1)
-
-    const llm = new FakeLlm(model)
-    const record = await runDream({ store, sessions: combined, llm, model: { provider: 'p', model: 'm' }, settings: SETTINGS }, await store.createDream(storeFor('/proj'), undefined), {}, new AbortController().signal)
-    expect(record.sessions.map((s) => s.sessionId).sort()).toEqual(['claude-code:abc', 'codex:xyz', 'dsh-1'])
-    const texts = (await store.readStaged(record.id))?.notes.map((n) => n.text)
-    expect(texts).toEqual(expect.arrayContaining(['Always use pnpm here.', 'Prefer small commits.', 'From DSH.']))
-    expect(JSON.stringify(texts)).not.toContain('page text')
   })
 })

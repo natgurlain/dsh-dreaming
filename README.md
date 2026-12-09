@@ -90,7 +90,7 @@ Each step is one model call with no tools, and code checks every operation the m
 
 | Memory layer | What it holds |
 |---|---|
-| **Transcripts** | DSH's own session history, and optionally your Claude Code and Codex transcripts. Never modified. |
+| **Transcripts** | DSH's own session history, and once, your old Claude Code and Codex chats (see [Old chats](#old-chats)). Never modified. |
 | **Notes** | Short standalone facts, preferences, corrections, pitfalls and procedures. Each cites the sessions it came from and records whether you said it or the agent inferred it. |
 | **Wiki** | Topic pages that group related notes and cite them. |
 | **Loaded every session** | A small block (2 KiB by default, at most 4 KiB) added to every new conversation: global preferences first, then the workspace's own. |
@@ -144,6 +144,9 @@ The result is staged as a new version with a readable diff. In automatic mode it
 /dream cancel <id>           stop a running dream
 /dream rollback [global] [n] go back one version, or to version n
 /dream memory [global]       what every session currently loads
+/dream history               how far the reading of old chats is
+/dream history start [--all] read old Claude Code and Codex chats (--all: now, in the background)
+/dream history stop          stop it; start picks up where it stopped
 ```
 
 The agent also gets two read-only tools, `memory_search` and `memory_read`, for notes and wiki pages that aren't loaded into every session, and `dream_learn`, which makes a skill from the chat it's called in. To review each dream before it applies, set `auto.apply: false`.
@@ -170,6 +173,21 @@ Dreams read transcripts that may contain hostile web pages, so the model only pr
 | **Applying is safe** | Versions are immutable and the last 20 are kept. Apply refuses when memory changed after the dream started. |
 
 Memory lives in `~/.dsh/dreaming`, with directories created 0700 and files 0600.
+
+## Old chats
+
+Your old Claude Code and Codex chats already say how you like to work. dsh-dreaming can read them once, newest first, and turn them into memory. Turn it on with `import.history: true`, or type `/dream history start`.
+
+- **What is read**: every main chat in `~/.claude/projects` and `~/.codex/sessions`. Subagent chats and chats from temporary folders are skipped. Big files are read line by line; only what you typed and the names of the tools called are kept.
+- **Where it goes**: each chat's notes go to the memory of the folder it ran in.
+- **Old never beats new**: a note keeps the date you said it. An old chat cannot change or remove a note confirmed later. A skill needs procedures from two or more old chats.
+- **Two speeds**: by default each automatic dream reads 30 chats. `/dream history start --all` reads everything now, in the background: 2 chats at a time, pausing while a conversation is busy, and picking up after a restart. Notes are merged every 200 chats.
+- **Progress**: `/dream history` shows chats read, notes proposed and merged, the rate and the expected end. The report says "History: 2,400 of 14,000 read", then "History import finished". It stops by itself.
+- **Undo**: merges are normal dream versions, so `/dream rollback` takes them back.
+
+**SSH hosts** (with [dsh-remote](https://github.com/natgurlain/dsh-remote)): a host's chats stay on the host. `/remote history <alias>` asks dsh-dreaming there to read them. On the host it only writes proposals (`history/out/*.jsonl`, one note per line with the host folder) and its progress (`history/state.json`); it never writes memory and never dreams. dsh-remote brings these to `~/.dsh/remote/<alias>/history/`, with `folders.json` mapping each host folder to its folder here. This computer merges them into that folder's memory and stays the only one that writes memory. Claude's desktop app keeps the chats it ran over SSH on this computer (`~/.claude/projects/ssh-*`); they are read here, mapped the same way, and never twice.
+
+For plugins: dsh-dreaming provides the `dreamingHistory` service, with `run({ source, all })`, `stop()` and `status()`. On a host, dsh-remote writes `history/control.json` (`{"run": true, "all": true, "requestedAt": "…", "by": "dsh-remote"}`; `"run": false` stops) and dsh-dreaming follows it.
 
 ## Backup and other computers
 
@@ -230,11 +248,15 @@ Set these in `cordis.patch.yml` or in the profile's plugin settings.
 | `backup.git.enabled` | true | keep the memory folder in git and commit after every change |
 | `backup.git.remote` | empty | push here after every commit; empty keeps the history on this computer |
 | `backup.git.branch` | `main` | branch to commit and push to |
-| `import.claudeCode` | false | also dream Claude Code transcripts from `~/.claude/projects` |
-| `import.codex` | false | also dream Codex transcripts from `~/.codex/sessions` |
-| `import.days` | 14 | only transcripts changed in this many days |
+| `import.history` | false | read every old Claude Code and Codex chat into memory, once; starts by itself the first time |
+| `import.all` | false | read them all now in the background, instead of a few with every automatic dream |
+| `import.chatsPerRun` | 30 | chats read with each automatic dream |
+| `import.concurrency` | 2 | chats read at once in the background, 1 to 8 |
+| `import.chatChars` | 60000 | about this much of your text read from one chat at a time |
+| `import.batchChats` | 200 | merge into memory after this many chats |
+| `import.claudeHome` / `import.codexHome` | `~/.claude` / `~/.codex` | where the chats are |
 
-Imported transcripts land in the memory of the directory they ran in, next to that directory's DSH sessions. Only what you typed counts as your words: compaction summaries, background notifications, command output and injected instructions never do, and their web and MCP tools taint a session like DSH's own.
+Only what you typed counts as your words: compaction summaries, background notifications, command output and injected instructions never do, and web and MCP tools taint a chat like a DSH session. The older `import.claudeCode` and `import.codex` switches start the history import too; `import.days` is ignored.
 
 </details>
 

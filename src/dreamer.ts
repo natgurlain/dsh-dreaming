@@ -9,7 +9,7 @@
  */
 
 import { renderInjected, storeFor, type MemoryStore } from './store.ts'
-import type { DreamRecord, MemorySnapshot, StoreRef } from './types.ts'
+import type { Candidate, DreamRecord, MemorySnapshot, StoreRef } from './types.ts'
 import { runGlobalDream } from './pipeline/global.ts'
 import { chooseInjected, fresh, overlap } from './pipeline/consolidate.ts'
 import type { Note } from './types.ts'
@@ -192,6 +192,25 @@ export class Dreamer {
     const done = work().finally(() => { this.running.delete(record.id) })
     this.running.set(record.id, { controller, storeKey, done })
     return done
+  }
+
+  /**
+   * Merge dated candidates from old chats (the history import) into a store,
+   * as one dream that is applied at once.
+   * @throws when a dream is running for that memory, or the dream fails.
+   * @returns how many notes were added, confirmed or updated.
+   */
+  async mergeCandidates(store: StoreRef, candidates: Candidate[]): Promise<{ notes: number }> {
+    const record = await this.start(store, { candidates })
+    const settled = await this.settled(record.id) ?? record
+    if (settled.status !== 'completed') throw new Error(settled.error ?? `the merge was ${settled.status}`)
+    if (settled.progress === 'no changes') {
+      await this.host.store.discard(settled.id)
+      return { notes: 0 }
+    }
+    await this.apply(settled.id)
+    const stats = settled.stats
+    return { notes: (stats?.added ?? 0) + (stats?.updated ?? 0) + (stats?.confirmed ?? 0) }
   }
 
   /** Wait for a running dream (tests, shutdown). */

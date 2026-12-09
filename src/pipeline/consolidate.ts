@@ -166,6 +166,20 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
     if (found.some((candidate) => candidate === undefined)) { reject(op, 'cites an unknown candidate'); return undefined }
     return found as Candidate[]
   }
+  /**
+   * Evidence only from old chats (the history import) carries its own date:
+   * a note it adds is dated then, and it never changes or removes a note that
+   * was confirmed later. Newer wins.
+   */
+  const datedAt = (cited: readonly Candidate[]): string | undefined => {
+    if (cited.length === 0 || !cited.every((candidate) => candidate.history === true && candidate.startedAt !== undefined)) return undefined
+    const at = new Date(Math.max(...cited.map((candidate) => candidate.startedAt as number)))
+    return Number.isNaN(at.getTime()) ? undefined : at.toISOString()
+  }
+  const olderThan = (note: Note, cited: readonly Candidate[]): boolean => {
+    const at = datedAt(cited)
+    return at !== undefined && at < note.lastConfirmed
+  }
   /** One inferred session cannot overturn what the user said. */
   const mayOverturn = (note: Note, cited: readonly Candidate[]): boolean =>
     note.trust !== 'user' || cited.some((candidate) => candidate.speaker === 'user') || distinctSessions(cited) >= 2
@@ -183,7 +197,8 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
         if (problem !== undefined) { reject(op, problem); break }
         if (byId.size >= MAX_NOTES) { reject(op, `the store holds the maximum of ${MAX_NOTES} notes`); break }
         const id = makeId()
-        byId.set(id, { id, text: op.text, kind: op.kind, trust, sources: sourcesOf(cited), firstSeen: now, lastConfirmed: now })
+        const when = datedAt(cited) ?? now
+        byId.set(id, { id, text: op.text, kind: op.kind, trust, sources: sourcesOf(cited), firstSeen: when, lastConfirmed: when })
         counts.added += 1
         break
       }
@@ -194,7 +209,9 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
         if (cited === undefined) break
         noteRepeat(note, cited)
         note.sources = mergeSources(note.sources, sourcesOf(cited))
-        note.lastConfirmed = now
+        const when = datedAt(cited) ?? now
+        if (when > note.lastConfirmed) note.lastConfirmed = when
+        if (when < note.firstSeen) note.firstSeen = when
         if (cited.some((candidate) => candidate.speaker === 'user')) note.trust = 'user'
         counts.confirmed += 1
         break
@@ -205,6 +222,7 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
         const cited = evidence(op, op.candidates)
         if (cited === undefined) break
         if (!mayOverturn(note, cited)) { reject(op, 'an inferred candidate from one session cannot change a note the user stated'); break }
+        if (olderThan(note, cited)) { reject(op, 'older chats cannot change a note confirmed later'); break }
         const trust = cited.some((candidate) => candidate.speaker === 'user') ? 'user' : note.trust
         const problem = lintNoteText(op.text, trust)
         if (problem !== undefined) { reject(op, problem); break }
@@ -215,7 +233,7 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
         note.text = op.text
         note.trust = trust
         note.sources = mergeSources(note.sources, sourcesOf(cited))
-        note.lastConfirmed = now
+        note.lastConfirmed = datedAt(cited) ?? now
         counts.updated += 1
         break
       }
@@ -270,6 +288,7 @@ export function applyOps(notes: readonly Note[], candidates: readonly Candidate[
         const cited = evidence(op, op.candidates)
         if (cited === undefined) break
         if (!mayOverturn(note, cited)) { reject(op, 'an inferred candidate from one session cannot remove a note the user stated'); break }
+        if (olderThan(note, cited)) { reject(op, 'older chats cannot remove a note confirmed later'); break }
         byId.delete(note.id)
         counts.dropped += 1
         break

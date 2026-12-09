@@ -52,9 +52,14 @@ export interface KnownSkill { name: string; description: string; whenToUse?: str
 /** Whether a source may feed a skill: untainted, or only what the user typed. */
 export const skillSafe = (source: NoteSource): boolean => source.tainted !== true || source.userOnly === true
 
+/** Chats read by the history import (see `history.ts`). */
+export const isHistoryChat = (sessionId: string): boolean => /^(claude-code|codex):/.test(sessionId)
+
 /** Whether every piece of evidence behind a note may feed a skill. */
 export function safeForSkills(note: Note): boolean {
   if (note.sources.length === 0 || !note.sources.every(skillSafe)) return false
+  // Old chats may describe what no longer exists: one of them alone is not enough.
+  if (note.sources.every((source) => isHistoryChat(source.sessionId)) && new Set(note.sources.map((source) => source.sessionId)).size < 2) return false
   // With a tainted session among the sources, the user must have said it.
   return note.trust === 'user' || note.sources.every((source) => source.tainted !== true)
 }

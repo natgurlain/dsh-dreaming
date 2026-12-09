@@ -39,7 +39,7 @@ describe('the plugin', () => {
     const fake = fakeContext({ sessionQuery: sessions, llm, agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) } })
     const config = (plugin.Config as unknown as (value: unknown) => plugin.ResolvedConfig)({ root, auto: { enabled: false } })
     expect(config.auto).toEqual({ enabled: false, intervalHours: 24, apply: true, startDelayMinutes: 10, retryAfterMinutes: 60, idleMinutes: 20, global: true, notify: true })
-    expect(config.import).toEqual({ claudeCode: false, codex: false, days: 14 })
+    expect(config.import).toEqual({ history: false, all: false, chatsPerRun: 30, concurrency: 2, chatChars: 60_000, batchChats: 200 })
     await plugin.apply(fake.ctx as never, config)
     // A second DSH process on the same memory (another profile, or dsh-remote's copy on a host).
     const other = fakeContext({ sessionQuery: new FakeSessions([]) })

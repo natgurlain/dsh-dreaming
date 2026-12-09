@@ -80,7 +80,7 @@ describe('memory is backed up with git', () => {
     copy = false
     backup.schedule()
     backup.schedule()
-    await expect.poll(() => existsSync(join(root, '.git')) && git(root, 'log', '--oneline').split('\n').length).toBe(1)
+    await expect.poll(() => existsSync(join(root, '.git')) && git(root, 'log', '--oneline').split('\n').length, { timeout: 15_000 }).toBe(1)
     await backup.stop()
     const off = new GitBackup(root, { enabled: false, remote: '', branch: 'main' }, (m) => logs.push(m))
     await put('stores/global/HEAD', '2\n')

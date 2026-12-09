@@ -64,6 +64,8 @@ export interface AutoHost {
   log?(message: string): void
   /** The run is over and its report written. */
   afterRun?(): void
+  /** The one-time import of old chats: a few with every run, and a line in the report. */
+  history?: { daily(): Promise<void>; reportLine(): Promise<string | undefined> }
 }
 
 /** How long to wait before checking again when the user is active. */
@@ -212,6 +214,14 @@ export class AutoDreamer {
       const entry = await this.settle(record)
       if (entry !== undefined) dreams.push(entry)
     }
+    // Old chats after the new sessions, so new ones always come first.
+    if (!paused && !this.stopped && this.host.history !== undefined) {
+      try {
+        await this.host.history.daily()
+      } catch (error) {
+        this.log(`history import: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
     // Only when some workspace memory changed in this run: otherwise there is nothing new to generalize.
     if (this.settings.global && !paused && !this.stopped && dreams.some((dream) => dream.applied !== undefined)) {
       try {
@@ -242,7 +252,8 @@ export class AutoDreamer {
       : failed > 0
         ? Date.now() + this.settings.retryAfterMinutes * 60_000
         : Date.parse(startedAt) + this.settings.intervalHours * 3_600_000).toISOString()
-    const report = await this.renderReport({ startedAt, finishedAt, dreams, skills, failed, nextRunAt, paused })
+    const history = await this.host.history?.reportLine().catch(() => undefined)
+    const report = await this.renderReport({ startedAt, finishedAt, dreams, skills, failed, nextRunAt, paused, ...(history === undefined ? {} : { history }) })
     const reportPath = join(this.store.root, 'reports', `${startedAt.replace(/[:.]/g, '-')}.md`)
     await writePrivate(reportPath, report)
     await writePrivate(join(this.store.root, 'reports', 'latest.md'), report)
@@ -272,9 +283,9 @@ export class AutoDreamer {
     }
   }
 
-  private async renderReport(run: { startedAt: string; finishedAt: string; dreams: AutoRunResult['dreams']; skills: readonly SkillEvent[]; failed: number; nextRunAt: string; paused: boolean }): Promise<string> {
+  private async renderReport(run: { startedAt: string; finishedAt: string; dreams: AutoRunResult['dreams']; skills: readonly SkillEvent[]; failed: number; nextRunAt: string; paused: boolean; history?: string }): Promise<string> {
     const { startedAt, finishedAt, dreams, skills, failed, nextRunAt, paused } = run
-    const lines = [`# Dream report, ${startedAt.slice(0, 16).replace('T', ' ')} UTC`, '']
+    const lines = [`# Dream report, ${startedAt.slice(0, 16).replace('T', ' ')} UTC`, '', ...(run.history === undefined ? [] : [run.history, ''])]
     if (paused) lines.push(`Paused because you were active; the remaining workspaces are dreamed after ${nextRunAt.slice(11, 16)} UTC once you have been idle for ${this.settings.idleMinutes} minutes.`, '')
     if (dreams.length === 0) {
       lines.push('No workspace had new sessions. Memory is unchanged.', '', ...renderSkillEvents(skills))

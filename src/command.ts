@@ -14,6 +14,7 @@
  * /dream report                the latest automatic dream report
  * /dream now                   run the automatic dream now
  * /dream learn [focus…]        make a skill from this conversation
+ * /dream history [status | start [--all] | stop]  the one-time import of old Claude Code and Codex chats
  * /dream skills                the skills of this workspace
  * /dream skills show <name>    read a skill
  * /dream skills undo <name>    take back its last improvement, its move to every workspace, or the skill itself
@@ -32,6 +33,7 @@ import { renderInjected, storeFor, type MemoryStore } from './store.ts'
 import type { SkillState } from './pipeline/skills.ts'
 import type { SkillBook } from './skill-book.ts'
 import { COPIED_MEMORY, describeDream } from './tools.ts'
+import type { HistoryJob } from './history.ts'
 
 export const COMMAND_NAME = 'dream'
 
@@ -60,6 +62,8 @@ export interface CommandHost {
   copied?: () => boolean
   /** Show a desktop notification. */
   notify?: (title: string, message: string) => void
+  /** The one-time import of old Claude Code and Codex chats. */
+  history?: HistoryJob
   cwdOf(sessionId: string | undefined): Promise<string | undefined>
 }
 
@@ -134,6 +138,18 @@ export async function runCommand(host: CommandHost, rawInput: string, sessionId:
         host.dreamer.learn(sessionId, await host.cwdOf(sessionId), rest.join(' ')).then(tell, (error: unknown) => tell(`No skill was made: ${error instanceof Error ? error.message : String(error)}`))
         return ok('Making a skill from this conversation in the background. A notification says when it is ready; /dream skills lists it.')
       }
+      case 'history': {
+        if (host.history === undefined) return { kind: 'error', text: 'The history import is not set up.' }
+        const [action = 'status', ...flags] = rest
+        if (action === 'status') return ok(await host.history.status())
+        if (action === 'stop') return ok(await host.history.stop())
+        if (action === 'start') {
+          // On an SSH host, only reading is done there; the machine that dreams merges it.
+          const source = flags.includes('--host') || host.copied?.() === true ? 'host' as const : undefined
+          return ok(await host.history.start({ all: flags.includes('--all'), ...(source === undefined ? {} : { source }) }))
+        }
+        return { kind: 'error', text: 'Usage: /dream history [status | start [--all] | stop]' }
+      }
       case 'skills': {
         const [action = 'list', name] = rest
         const store = storeFor(await host.cwdOf(sessionId))
@@ -185,7 +201,7 @@ export async function runCommand(host: CommandHost, rawInput: string, sessionId:
         }
       }
       default:
-        return { kind: 'error', text: 'Usage: /dream [status | report | now | learn [focus] | skills | run [global] [focus] | diff <id> | apply <id> | discard <id> | cancel <id> | rollback [global] [version] | memory [global]]' }
+        return { kind: 'error', text: 'Usage: /dream [status | report | now | learn [focus] | skills | history | run [global] [focus] | diff <id> | apply <id> | discard <id> | cancel <id> | rollback [global] [version] | memory [global]]' }
     }
   } catch (error) {
     return { kind: 'error', text: error instanceof Error ? error.message : String(error) }

@@ -54,7 +54,7 @@ Reply with only this JSON object: {"ops":[...]}`
 
 export function consolidatePrompt(notes: readonly Note[], candidates: readonly Candidate[], instructions: string | undefined): string {
   const noteLines = notes.map((note) => JSON.stringify({ id: note.id, kind: note.kind, trust: note.trust, sessions: new Set(note.sources.map((s) => s.sessionId)).size, lastConfirmed: note.lastConfirmed.slice(0, 10), text: note.text }))
-  const candidateLines = candidates.map((c) => JSON.stringify({ id: c.id, kind: c.kind, from: c.speaker, session: c.sessionId.slice(-8), confidence: c.confidence, text: c.text }))
+  const candidateLines = candidates.map((c) => JSON.stringify({ id: c.id, kind: c.kind, from: c.speaker, session: c.sessionId.slice(-8), confidence: c.confidence, ...(c.history === true && c.startedAt !== undefined ? { date: new Date(c.startedAt).toISOString().slice(0, 10) } : {}), text: c.text }))
   return `${instructions === undefined ? '' : `The user asked this dream to focus on: ${instructions}\n\n`}Current notes (${notes.length}):\n${noteLines.join('\n') || '(none)'}\n\nNew candidates (${candidates.length}), oldest first:\n${candidateLines.join('\n')}`
 }
 

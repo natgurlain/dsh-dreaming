@@ -82,8 +82,10 @@ export interface Candidate {
   tainted: boolean
   /** Of a tainted session, only what the user typed was read. */
   userOnly?: true
-  /** When the session started (ms). */
+  /** When the session started (ms); for a chat from history, when the user said it. */
   startedAt?: number
+  /** From an old chat read by the history import: dated, and never newer than memory. */
+  history?: true
 }
 
 /** Dream lifecycle, mirroring Anthropic's dreams API. */
