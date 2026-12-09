@@ -43,6 +43,7 @@ global (all workspaces): applied as v4
 - **Rules, not a diary.** Memory is short rules for the agent ("When …, …"), with every note citing the sessions it came from. A small block of the best ones is loaded into every new conversation.
 - **Learns across projects.** A preference you state in two or more workspaces becomes one global note.
 - **Makes skills by itself.** Procedures you repeat become skills that new sessions can use, after checks in code. Later dreams improve them, and skills nobody uses are archived. A skill that fits any project moves to every workspace. Say "make a skill from this chat" to get one right away.
+- **Shares skills with Claude Code.** Global skills are copied to `~/.claude/skills` as `dsh-<name>`, and your own Claude Code skills work in DSH.
 - **Checks that memory helps.** When you have to repeat a correction that was loaded, its note is reworded; if that doesn't help either, it stops taking space in every session.
 - **Safe with hostile content.** Sessions that read web pages or tool output contribute only what *you* typed. The model proposes; code decides.
 - **Every change is a version.** Readable diffs, the last 20 versions kept, `/dream rollback` at any time.
@@ -112,6 +113,8 @@ Each step is one model call with no tools, and code checks every operation the m
    - everything stays within the byte cap.
 8. **Skills**: new procedures become `SKILL.md` files. When a procedure changes, or a new correction belongs to a live skill, the dream rewrites that skill and keeps the old version. Nothing is drafted for temporary folders.
 9. **Skills for every workspace**: after the workspaces, each live skill is checked once per version. Code keeps a skill in its project when it names the project's folder or name, a folder on this computer, or one of the project's own scripts. The model judges the rest. A skill that fits any project moves to global memory with its old versions, and a note of where it was learned. The workspace it came from still improves it. A skill that global memory has, had, or repeats stays where it is, and skills from temporary folders never move.
+
+**Claude Code.** Both use the same `SKILL.md` format. Every global skill is copied to `~/.claude/skills/dsh-<name>/` and kept in step: improved, archived and undone skills update or remove their copy. Only global skills are copied, because they fit any project, and copying into project folders would leave new files in your repositories. The copies are listed in `claude-code-export.json` in the memory folder. A copy is only changed or removed while it still holds what dreaming wrote, so your own skills, and copies you edited, are never touched. The other way round, your own Claude Code skills (`~/.claude/skills/<name>/SKILL.md`, not plugin skills, not the `dsh-` copies) are offered to DSH, read-only. DSH 0.2.3 does not read that folder itself. They rank after every skill folder DSH reads, so a DSH skill of the same name wins, and dreams do not make copies of them.
 
 A workspace loads a global note once, instead of its own copy; a workspace note with project-specific detail stays. A global note is retired when fewer than two workspaces still back it, and one you remove with `/dream rollback global` is not promoted again.
 
@@ -198,6 +201,9 @@ Set these in `cordis.patch.yml` or in the profile's plugin settings.
 | `autoSkills` | true | use skills that pass the checks without asking, and improve them; false leaves them for `/dream skills approve` |
 | `archiveSkillsAfterDays` | 30 | archive a skill no session used for this long; 0 to keep all |
 | `shareSkills` | true | move a workspace skill that fits any project to global memory |
+| `claudeCodeSkills.export` | true | copy global skills to Claude Code as `dsh-<name>` |
+| `claudeCodeSkills.import` | true | offer your own Claude Code skills to DSH, read-only |
+| `claudeCodeSkills.dir` | `~/.claude/skills` | Claude Code's skill folder |
 | `import.claudeCode` | false | also dream Claude Code transcripts from `~/.claude/projects` |
 | `import.codex` | false | also dream Codex transcripts from `~/.codex/sessions` |
 | `import.days` | 14 | only transcripts changed in this many days |

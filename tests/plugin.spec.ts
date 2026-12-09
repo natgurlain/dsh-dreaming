@@ -37,7 +37,7 @@ describe('the plugin', () => {
       return { injected: [...user.matchAll(/"id":"(n-[a-z0-9]+)"/g)].map((m) => m[1]) }
     })
     const fake = fakeContext({ sessionQuery: sessions, llm, agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) } })
-    const config = (plugin.Config as unknown as (value: unknown) => plugin.ResolvedConfig)({ root, auto: { enabled: false } })
+    const config = (plugin.Config as unknown as (value: unknown) => plugin.ResolvedConfig)({ root, auto: { enabled: false }, claudeCodeSkills: { dir: `${root}/claude-skills` } })
     expect(config.auto).toEqual({ enabled: false, intervalHours: 24, apply: true, startDelayMinutes: 10, retryAfterMinutes: 60, idleMinutes: 20, global: true, notify: true })
     expect(config.import).toEqual({ claudeCode: false, codex: false, days: 14 })
     await plugin.apply(fake.ctx as never, config)
