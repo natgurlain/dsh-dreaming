@@ -280,6 +280,10 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
   }
   // After the provider, so skills that go live right away reach it.
   ctx.effect(() => {
+    // Checks may have changed since a skill moved: no model call, so right away.
+    if (config.skills && config.shareSkills && !copied()) {
+      void book.recheckShared().then((moved) => { if (moved.length > 0) warn(`back in their workspace only: ${moved.join(', ')}`) }).catch((error: unknown) => warn(`skills for every workspace: ${String(error)}`))
+    }
     auto.start()
     return () => { void auto.stop() }
   }, 'dreaming: automatic dreams')

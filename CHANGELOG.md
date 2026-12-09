@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+
+- The check of moved skills also runs when the plugin starts, so a new version's checks apply without waiting for the next dream.
+
 ## 0.5.1
 
 - **House rules stay in their project.** A skill that says when to ask the user for approval, or when to commit, push or merge, is no longer moved to every workspace, even when it names nothing of its project: one project's "don't commit unless asked" is wrong for another. The model is told the same.
