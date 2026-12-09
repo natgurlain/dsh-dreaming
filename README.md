@@ -42,7 +42,7 @@ global (all workspaces): applied as v4
 - **Fully automatic.** Once a day, after you've been idle for 20 minutes, a dream reads each workspace's new sessions and updates its memory. You get a desktop notification when something changed.
 - **Rules, not a diary.** Memory is short rules for the agent ("When …, …"), with every note citing the sessions it came from. A small block of the best ones is loaded into every new conversation.
 - **Learns across projects.** A preference you state in two or more workspaces becomes one global note.
-- **Makes skills by itself.** Procedures you repeat become skills that new sessions can use, after checks in code. Later dreams improve them, and skills nobody uses are archived. Say "make a skill from this chat" to get one right away.
+- **Makes skills by itself.** Procedures you repeat become skills that new sessions can use, after checks in code. Later dreams improve them, and skills nobody uses are archived. A skill that fits any project moves to every workspace. Say "make a skill from this chat" to get one right away.
 - **Checks that memory helps.** When you have to repeat a correction that was loaded, its note is reworded; if that doesn't help either, it stops taking space in every session.
 - **Safe with hostile content.** Sessions that read web pages or tool output contribute only what *you* typed. The model proposes; code decides.
 - **Every change is a version.** Readable diffs, the last 20 versions kept, `/dream rollback` at any time.
@@ -111,6 +111,7 @@ Each step is one model call with no tools, and code checks every operation the m
    - near-duplicates are skipped;
    - everything stays within the byte cap.
 8. **Skills**: new procedures become `SKILL.md` files. When a procedure changes, or a new correction belongs to a live skill, the dream rewrites that skill and keeps the old version. Nothing is drafted for temporary folders.
+9. **Skills for every workspace**: after the workspaces, each live skill is checked once per version. Code keeps a skill in its project when it names the project's folder or name, a folder on this computer, or one of the project's own scripts. The model judges the rest. A skill that fits any project moves to global memory with its old versions, and a note of where it was learned. The workspace it came from still improves it. A skill that global memory has, had, or repeats stays where it is, and skills from temporary folders never move.
 
 A workspace loads a global note once, instead of its own copy; a workspace note with project-specific detail stays. A global note is retired when fewer than two workspaces still back it, and one you remove with `/dream rollback global` is not promoted again.
 
@@ -127,7 +128,7 @@ The result is staged as a new version with a readable diff. In automatic mode it
 /dream learn the deploy part the same, with a focus
 /dream skills                this workspace's skills: in use, waiting, archived
 /dream skills show <name>    read a skill
-/dream skills undo <name>    take back its last improvement, or the skill itself
+/dream skills undo <name>    take back its last improvement, its move to every workspace, or the skill itself
 /dream skills restore <name> bring an archived skill back
 /dream skills pin <name>     never archive it (unpin: undo that)
 /dream skills approve <name> use a skill that waits or was rejected
@@ -196,6 +197,7 @@ Set these in `cordis.patch.yml` or in the profile's plugin settings.
 | `skills` | true | make skills from repeated procedures |
 | `autoSkills` | true | use skills that pass the checks without asking, and improve them; false leaves them for `/dream skills approve` |
 | `archiveSkillsAfterDays` | 30 | archive a skill no session used for this long; 0 to keep all |
+| `shareSkills` | true | move a workspace skill that fits any project to global memory |
 | `import.claudeCode` | false | also dream Claude Code transcripts from `~/.claude/projects` |
 | `import.codex` | false | also dream Codex transcripts from `~/.codex/sessions` |
 | `import.days` | 14 | only transcripts changed in this many days |

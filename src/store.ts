@@ -267,6 +267,19 @@ export class MemoryStore {
     await this.skillsChanged(key)
   }
 
+  /** Move a skill, with its kept versions, to another store (a workspace skill that fits every workspace, and back). */
+  async moveSkillToStore(from: string, to: StoreRef, name: string, state: SkillState = 'approved'): Promise<void> {
+    const source = this.skillDir(from, state, name)
+    if (await readText(join(source, 'SKILL.md')) === undefined) throw new Error(`no ${state} skill named ${name}`)
+    const target = this.skillDir(to.key, state, name)
+    if (await readText(join(target, 'meta.json')) !== undefined) throw new Error(`${to.cwd ?? 'global memory'} already has a skill named ${name}`)
+    await ensureDir(this.skillDir(to.key, state))
+    await rename(source, target)
+    if (await readText(join(this.storeDir(to.key), 'store.json')) === undefined) await writeJson(join(this.storeDir(to.key), 'store.json'), to)
+    await this.skillsChanged(from)
+    await this.skillsChanged(to.key)
+  }
+
   /** Tell other processes on this memory that the skills changed. */
   private async skillsChanged(key: string): Promise<void> {
     await writePrivate(join(this.storeDir(key), 'skills', 'changed'), `${new Date().toISOString()} ${randomUUID()}\n`)

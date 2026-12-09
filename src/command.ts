@@ -16,7 +16,7 @@
  * /dream learn [focus…]        make a skill from this conversation
  * /dream skills                the skills of this workspace
  * /dream skills show <name>    read a skill
- * /dream skills undo <name>    take back its last improvement, or the skill itself
+ * /dream skills undo <name>    take back its last improvement, its move to every workspace, or the skill itself
  * /dream skills restore <name> bring an archived skill back
  * /dream skills pin <name>     never archive it (unpin: undo that)
  * /dream skills approve <name> use a skill that waits or was rejected, and improve it again
@@ -151,6 +151,7 @@ export async function runCommand(host: CommandHost, rawInput: string, sessionId:
                 STATE_WORDS[state],
                 ...((skill.version ?? 1) > 1 ? [`version ${skill.version}`] : []),
                 ...(state === 'approved' ? [use.lastUsed === undefined ? 'not used yet' : `last used ${use.lastUsed.slice(0, 10)}`] : []),
+                ...(skill.from !== undefined ? [`learned in ${skill.from.cwd}`] : []),
                 ...(use.pinned === true ? ['pinned'] : []),
                 ...(state === 'approved' && use.locked === true ? ['not improved any more'] : []),
                 ...(state === 'staged' && skill.held !== undefined ? [skill.held] : []),

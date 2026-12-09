@@ -14,6 +14,8 @@ import { readJson, readText, writeJson, writePrivate } from './files.ts'
 import type { MemoryStore } from './store.ts'
 import type { StoreRef } from './types.ts'
 import { isTemporary, skillProblem, type KnownSkill, type SkillDraft } from './pipeline/skills.ts'
+import { localDetail, type ShareVerdict } from './pipeline/share.ts'
+import { storeFor } from './store.ts'
 
 const DAY_MS = 86_400_000
 const KEPT_EVENTS = 500
@@ -41,12 +43,18 @@ export interface SkillUse {
   pinned?: true
   /** The user took back an update: dreams leave it as it is. */
   locked?: true
+  /** Whether it fits every workspace, as judged at this version. */
+  shared?: { version: number; general: boolean; reason: string }
+  /** The user moved it back to its workspace: it stays there. */
+  local?: true
 }
 
-export type SkillAction = 'live' | 'updated' | 'held' | 'archived' | 'dropped'
+export type SkillAction = 'live' | 'updated' | 'shared' | 'held' | 'archived' | 'dropped'
 export interface SkillEvent { at: string; store: StoreRef; name: string; action: SkillAction; detail: string }
 
 type Usage = Record<string, Record<string, SkillUse>>
+
+const GLOBAL: StoreRef = storeFor(undefined)
 
 export class SkillBook {
   /** One change at a time: the usage file is read, changed and written back. */
@@ -168,7 +176,22 @@ export class SkillBook {
     for (const { state: _state, ...skill } of await this.store.skills(key, 'approved')) {
       if ((await this.use(key, skill.name)).locked !== true) live.push(skill)
     }
+    // Moved to every workspace from here: this workspace's dreams still improve them.
+    if (key !== GLOBAL.key) {
+      for (const { state: _state, ...skill } of await this.store.skills(GLOBAL.key, 'approved')) {
+        if (skill.from?.store === key && !live.some((other) => other.name === skill.name) && (await this.use(GLOBAL.key, skill.name)).locked !== true) live.push(skill)
+      }
+    }
     return live
+  }
+
+  /** Where a live skill of a workspace is kept: there, or in global memory when it was moved there from it. */
+  private async home(store: StoreRef, name: string): Promise<{ owner: StoreRef; current: SkillDraft } | undefined> {
+    const own = (await this.store.skills(store.key, 'approved')).find((skill) => skill.name === name)
+    if (own !== undefined) return { owner: store, current: own }
+    if (store.key === GLOBAL.key) return undefined
+    const moved = (await this.store.skills(GLOBAL.key, 'approved')).find((skill) => skill.name === name && skill.from?.store === store.key)
+    return moved === undefined ? undefined : { owner: GLOBAL, current: moved }
   }
 
   /** After a dream was applied: new drafts go live and live skills take their updates. */
@@ -181,17 +204,19 @@ export class SkillBook {
   private async update(store: StoreRef, draft: SkillDraft): Promise<string | undefined> {
     if (!this.settings.auto) return 'skills do not change by themselves here'
     return this.serial(async () => {
-      const current = (await this.store.skills(store.key, 'approved')).find((skill) => skill.name === draft.name)
+      const found = await this.home(store, draft.name)
+      const current = found?.current
       // The user, or another dream, changed it since this update was written.
-      if (current === undefined || (current.version ?? 1) !== draft.updates) return 'the skill changed in the meantime'
-      if ((await this.use(store.key, draft.name)).locked === true) return 'you took back an update of this skill, so it stays as it is'
-      const problem = skillProblem(draft, await this.known(store, draft.name))
+      if (found === undefined || current === undefined || (current.version ?? 1) !== draft.updates) return 'the skill changed in the meantime'
+      const { owner } = found
+      if ((await this.use(owner.key, draft.name)).locked === true) return 'you took back an update of this skill, so it stays as it is'
+      const problem = skillProblem(draft, await this.known(owner, draft.name))
       if (problem !== undefined) {
         await this.log(store, draft.name, 'held', `the update was not used: ${problem}`)
         return problem
       }
-      await this.store.putSkill(store, 'approved', draft)
-      await this.change(store.key, draft.name, (use) => { use.since = this.iso() })
+      await this.store.putSkill(owner, 'approved', current.from === undefined ? draft : { ...draft, from: current.from })
+      await this.change(owner.key, draft.name, (use) => { use.since = this.iso() })
       await this.log(store, draft.name, 'updated', changes(current.body, draft.body))
       this.host.changed?.()
       return undefined
@@ -273,17 +298,99 @@ export class SkillBook {
   async undo(store: StoreRef, name: string): Promise<string> {
     const current = (await this.store.skills(store.key, 'approved')).find((skill) => skill.name === name)
     if (current === undefined) throw new Error(`${name} is not in use`)
+    // Moved to every workspace and not improved since: the move is the last change.
+    if (current.from !== undefined && (current.version ?? 1) === current.from.version) return this.unshare(current)
     const previous = (await this.store.skillVersions(store.key, 'approved', name)).find((skill) => (skill.version ?? 1) < (current.version ?? 1))
     if (previous === undefined) {
       await this.reject(store, name)
       return `${name} is no longer used and will not be drafted again.`
     }
     await this.serial(async () => {
-      await this.store.putSkill(store, 'approved', previous)
+      await this.store.putSkill(store, 'approved', current.from === undefined || previous.from !== undefined ? previous : { ...previous, from: current.from })
       await this.change(store.key, name, (use) => { use.locked = true })
       this.host.changed?.()
     })
     return `${name} is back at version ${previous.version ?? 1}. Dreams leave it as it is until you type /dream skills approve ${name}.`
+  }
+
+  /**
+   * Live workspace skills not yet judged at their version, and not kept in
+   * their workspace by the user. Ones that name their project stay there
+   * without asking the model; skills from temporary folders are never moved.
+   */
+  async shareCandidates(): Promise<Array<{ store: StoreRef & { cwd: string }; skill: SkillDraft }>> {
+    const candidates: Array<{ store: StoreRef & { cwd: string }; skill: SkillDraft }> = []
+    for (const ref of await this.store.stores()) {
+      const cwd = ref.cwd
+      if (ref.key === GLOBAL.key || cwd === undefined || isTemporary(cwd)) continue
+      for (const { state: _state, ...skill } of await this.store.skills(ref.key, 'approved')) {
+        const use = await this.use(ref.key, skill.name)
+        const version = skill.version ?? 1
+        if (use.local === true || use.shared?.version === version) continue
+        const detail = localDetail(skill, cwd)
+        if (detail !== undefined) {
+          await this.serial(() => this.change(ref.key, skill.name, (entry) => { entry.shared = { version, general: false, reason: detail } }))
+          continue
+        }
+        candidates.push({ store: { ...ref, cwd }, skill })
+      }
+    }
+    return candidates
+  }
+
+  /**
+   * Act on the judgement of whether a workspace skill fits every workspace:
+   * move it to global memory, or remember that it stays.
+   * @returns whether it moved.
+   */
+  async judged(store: StoreRef & { cwd: string }, name: string, verdict: ShareVerdict): Promise<boolean> {
+    return this.serial(async () => {
+      const skill = (await this.store.skills(store.key, 'approved')).find((entry) => entry.name === name)
+      if (skill === undefined) return false
+      const { state: _state, ...draft } = skill
+      const version = draft.version ?? 1
+      const keep = async (reason: string): Promise<false> => {
+        await this.change(store.key, name, (use) => { use.shared = { version, general: false, reason } })
+        return false
+      }
+      if (!verdict.general) return keep(verdict.reason)
+      // Code has the last word: the same checks again, and nothing global of that name or purpose.
+      const detail = localDetail(draft, store.cwd)
+      if (detail !== undefined) return keep(detail)
+      if ((await this.store.skillHistory(GLOBAL.key)).names.has(name)) return keep(`global memory has, or had, a skill named ${name}`)
+      const problem = skillProblem(draft, await this.known(GLOBAL, ''))
+      if (problem !== undefined) return keep(`in global memory ${problem}`)
+      const use = await this.use(store.key, name)
+      await this.store.moveSkillToStore(store.key, GLOBAL, name)
+      await this.store.putSkill(GLOBAL, 'approved', { ...draft, from: { store: store.key, cwd: store.cwd, version, at: this.iso() } })
+      await this.moveUse(store.key, GLOBAL.key, name, { ...use, shared: { version, general: true, reason: verdict.reason } })
+      await this.log(store, name, 'shared', `${verdict.reason === '' ? 'it fits any project' : verdict.reason} /dream skills undo ${name} keeps it in this workspace only.`)
+      this.host.changed?.()
+      return true
+    })
+  }
+
+  /** Put a skill moved to every workspace back into the workspace it came from, for good. */
+  private async unshare(skill: SkillDraft): Promise<string> {
+    const from = skill.from
+    if (from === undefined) throw new Error(`${skill.name} was not moved from a workspace`)
+    await this.serial(async () => {
+      const home: StoreRef = { key: from.store, cwd: from.cwd }
+      const use = await this.use(GLOBAL.key, skill.name)
+      await this.store.moveSkillToStore(GLOBAL.key, home, skill.name)
+      const { from: _from, state: _state, ...rest } = skill as SkillDraft & { state?: unknown }
+      await this.store.putSkill(home, 'approved', rest)
+      await this.moveUse(GLOBAL.key, home.key, skill.name, { ...use, local: true })
+      this.host.changed?.()
+    })
+    return `${skill.name} is back in ${from.cwd} only, and stays there.`
+  }
+
+  private async moveUse(from: string, to: string, name: string, use: SkillUse): Promise<void> {
+    const usage = await readJson<Usage>(this.usagePath(), {})
+    if (usage[from] !== undefined) delete usage[from][name]
+    ;(usage[to] ??= {})[name] = use
+    await writeJson(this.usagePath(), usage)
   }
 
   async pin(store: StoreRef, name: string, pinned: boolean): Promise<void> {

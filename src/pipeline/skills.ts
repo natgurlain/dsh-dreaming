@@ -39,6 +39,8 @@ export interface SkillDraft {
   web?: true
   /** Why it did not go live by itself; it waits for the user. */
   held?: string
+  /** A global skill that was learned in a workspace and moved here, because it fits every workspace. */
+  from?: { store: string; cwd: string; version: number; at: string }
 }
 
 export type SkillState = 'staged' | 'approved' | 'rejected' | 'archived'

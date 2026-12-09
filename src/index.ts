@@ -59,6 +59,7 @@ export interface Config {
   skills?: boolean
   autoSkills?: boolean
   archiveSkillsAfterDays?: number
+  shareSkills?: boolean
   import?: { claudeCode?: boolean; codex?: boolean; days?: number; claudeHome?: string; codexHome?: string }
 }
 
@@ -93,6 +94,7 @@ export const Config: z<Config, ResolvedConfig> = z.object({
   skills: z.boolean().default(true).description('Draft skills from recurring procedures.'),
   autoSkills: z.boolean().default(true).description('Use drafted skills that pass the checks without asking, and improve them in later dreams. Off: they wait for /dream skills approve.'),
   archiveSkillsAfterDays: z.number().step(1).min(0).default(30).description('Archive a skill no session used for this many days; /dream skills restore brings it back (0: never).'),
+  shareSkills: z.boolean().default(true).description('Move a workspace skill that fits any project to global memory, so every workspace can use it. /dream skills undo moves it back.'),
   import: z.object({
     claudeCode: z.boolean().default(false).description('Also dream Claude Code transcripts (~/.claude/projects).'),
     codex: z.boolean().default(false).description('Also dream Codex transcripts (~/.codex/sessions).'),
@@ -188,6 +190,7 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
     notify: notifyDesktop,
     log: warn,
     ...(config.skills ? { book } : {}),
+    ...(config.skills && config.shareSkills ? { shareSkills: () => copied() ? Promise.resolve(undefined) : dreamer.shareSkills() } : {}),
   })
 
   const cwdOf = async (sessionId: string | undefined): Promise<string | undefined> => {

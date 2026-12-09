@@ -59,6 +59,8 @@ export interface AutoHost {
   notify?(title: string, message: string): void
   /** Puts waiting skills to use and archives unused ones. */
   book?: SkillBook
+  /** Moves workspace skills that fit any project to global memory. */
+  shareSkills?(): Promise<DreamRecord | undefined>
   log?(message: string): void
 }
 
@@ -217,6 +219,15 @@ export class AutoDreamer {
         this.log(`global pass skipped: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
+    // After the workspaces' dreams, so skills that just went live or improved are judged.
+    if (!paused && !this.stopped && this.host.shareSkills !== undefined) {
+      try {
+        const record = await this.host.shareSkills()
+        if (record?.status === 'failed') this.log(`skills for every workspace: ${record.error ?? 'failed'}`)
+      } catch (error) {
+        this.log(`skills for every workspace: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
     // After reading the sessions, so skills used in them count as used.
     if (!paused && !this.stopped && !dreams.some((dream) => dream.record.status === 'failed')) {
       for (const ref of await this.store.stores()) await this.host.book?.archiveUnused(ref)
@@ -242,7 +253,7 @@ export class AutoDreamer {
     if (!this.settings.notify || this.host.notify === undefined) return
     const applied = dreams.filter((dream) => dream.applied !== undefined).length
     const review = dreams.filter((dream) => dream.note.startsWith('waiting for review')).length
-    const learned = new Set(skills.filter((event) => event.action === 'live' || event.action === 'updated').map((event) => `${event.store.key}/${event.name}`)).size
+    const learned = new Set(skills.filter((event) => event.action === 'live' || event.action === 'updated' || event.action === 'shared').map((event) => `${event.store.key}/${event.name}`)).size
     if (applied === 0 && failed === 0 && review === 0 && learned === 0) return
     const parts = [
       applied > 0 ? `Updated memory for ${applied} workspace${applied === 1 ? '' : 's'}` : '',
@@ -284,7 +295,7 @@ export class AutoDreamer {
   }
 }
 
-const SKILL_WORDS: Record<SkillAction, string> = { live: 'New skills, in use now', updated: 'Improved skills', held: 'Not used, because a check failed', archived: 'Archived', dropped: 'Dropped' }
+const SKILL_WORDS: Record<SkillAction, string> = { live: 'New skills, in use now', updated: 'Improved skills', shared: 'Now in every workspace', held: 'Not used, because a check failed', archived: 'Archived', dropped: 'Dropped' }
 
 /** What happened to skills since the last report. */
 export function renderSkillEvents(events: readonly SkillEvent[]): string[] {
@@ -302,7 +313,7 @@ export function renderSkillEvents(events: readonly SkillEvent[]): string[] {
     }
     lines.push('')
   }
-  lines.push('In that workspace, `/dream skills undo <name>` takes a skill or its last improvement back.', '')
+  lines.push('In that workspace, `/dream skills undo <name>` takes a skill, its last improvement or its move to every workspace back.', '')
   return lines
 }
 

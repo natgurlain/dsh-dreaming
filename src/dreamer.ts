@@ -19,6 +19,8 @@ export const GLOBAL_COVER_OVERLAP = 0.3
 import type { LlmLike, ModelChoice } from './llm.ts'
 import type { SkillBook } from './skill-book.ts'
 import { learnSkill } from './pipeline/learn.ts'
+import { DreamModel } from './llm.ts'
+import { MAX_SHARE_CANDIDATES, parseVerdicts, SHARE_SYSTEM, sharePrompt, type ShareCandidate } from './pipeline/share.ts'
 import { runDream, type DreamDeps, type DreamRequest, type DreamSettings, type SessionQueryLike } from './pipeline/run.ts'
 
 export interface DreamerHost {
@@ -139,6 +141,57 @@ export class Dreamer {
     await done
     if (record.status !== 'completed') throw new Error(record.error ?? 'making the skill was canceled')
     return answer
+  }
+
+  /**
+   * Move live workspace skills that fit any project to global memory, so
+   * every workspace can use them. Code rules out skills that name their
+   * project; the model judges the rest in one call. Recorded as a dream on
+   * global memory, so its tokens are counted; it changes no notes.
+   * @returns the record, or undefined when there was nothing to judge.
+   */
+  async shareSkills(): Promise<DreamRecord | undefined> {
+    const book = this.host.book
+    if (book === undefined || this.host.settings.skills === false) return undefined
+    const storeKey = 'share-skills'
+    for (const entry of this.running.values()) if (entry.storeKey === storeKey) return undefined
+    const found = (await book.shareCandidates()).slice(0, MAX_SHARE_CANDIDATES)
+    if (found.length === 0) return undefined
+    const deps = this.deps()
+    const record = await this.host.store.createDream(storeFor(undefined), undefined)
+    const controller = new AbortController()
+    const work = async (): Promise<DreamRecord> => {
+      record.status = 'running'
+      record.progress = 'checking which skills fit every workspace'
+      await this.host.store.saveDream(record)
+      const { settings } = deps
+      const model = new DreamModel(deps.llm, deps.model, { ...settings.budget, deadline: Date.now() + settings.budget.maxMinutes * 60_000 }, controller.signal, settings.callTimeoutMs, settings.retryDelaysMs)
+      try {
+        const candidates: ShareCandidate[] = found.map((entry, i) => ({ id: `s${i + 1}`, project: entry.store.cwd, skill: entry.skill }))
+        const verdicts = await model.json(SHARE_SYSTEM, sharePrompt(candidates), (value) => parseVerdicts(value, candidates))
+        const moved: string[] = []
+        for (const [i, entry] of found.entries()) {
+          const verdict = verdicts.get(`s${i + 1}`) ?? { general: false, reason: 'the model gave no verdict' }
+          if (await book.judged(entry.store, entry.skill.name, verdict)) moved.push(entry.skill.name)
+        }
+        record.status = 'completed'
+        record.progress = moved.length === 0 ? `checked ${found.length} skill${found.length === 1 ? '' : 's'}; none fits every workspace` : `moved to every workspace: ${moved.join(', ')}`
+        // Settled: there is no memory to apply.
+        record.outcome = 'applied'
+      } catch (error) {
+        record.status = controller.signal.aborted ? 'canceled' : 'failed'
+        record.progress = record.status
+        if (!controller.signal.aborted) record.error = error instanceof Error ? error.message : String(error)
+      } finally {
+        record.stats = { llmCalls: model.calls, inputChars: model.inputChars, candidates: 0, quarantined: 0, added: 0, updated: 0, merged: 0, dropped: 0, confirmed: 0, rejectedOps: 0, ...(model.retries > 0 ? { retries: model.retries } : {}) }
+        Object.assign(record, model.describe())
+      }
+      await this.host.store.saveDream(record)
+      return record
+    }
+    const done = work().finally(() => { this.running.delete(record.id) })
+    this.running.set(record.id, { controller, storeKey, done })
+    return done
   }
 
   /** Wait for a running dream (tests, shutdown). */

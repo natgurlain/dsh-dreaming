@@ -33,15 +33,19 @@ const PROVIDER = 'dsh-dreaming'
  */
 export function registerSkillProvider(skills: SkillsServiceLike, store: MemoryStore, used: (key: string, name: string) => void = () => undefined): { dispose: () => void; invalidate: () => void } {
   let invalidate = (): void => {}
-  const keys = (cwd: string | undefined): string[] => ['global', ...(cwd !== undefined && isAbsolute(cwd) ? [storeFor(cwd).key] : [])]
+  const keys = (cwd: string | undefined): string[] => [...(cwd !== undefined && isAbsolute(cwd) ? [storeFor(cwd).key] : []), 'global']
   const dispose = skills.registerProvider((control) => {
     invalidate = control.invalidate
     return {
       name: PROVIDER,
       list: async ({ cwd }) => {
         const candidates = []
+        const seen = new Set<string>()
+        // The workspace's own skill first: a global one of the same name is not offered twice.
         for (const key of keys(cwd)) {
           for (const skill of await store.skills(key, 'approved')) {
+            if (seen.has(skill.name)) continue
+            seen.add(skill.name)
             candidates.push({
               name: skill.name,
               description: skill.description,
