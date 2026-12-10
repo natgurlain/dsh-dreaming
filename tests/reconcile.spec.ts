@@ -153,6 +153,20 @@ describe('the automatic pass', () => {
     expect(winner({ ref: 'g:n-1', note: note('n-1', 'x', { lastConfirmed: LATER }) }, { ref: 'n-2', note: note('n-2', 'y') })).toBe('b')
     expect(winner({ ref: 'n-1', note: note('n-1', 'x') }, { ref: 'n-2', note: note('n-2', 'y', { lastConfirmed: LATER }) })).toBe('b')
     expect(winner({ ref: 'n-1', note: note('n-1', 'x', { lastConfirmed: LATER }) }, { ref: 'n-2', note: note('n-2', 'y') })).toBe('a')
+    // A newer broad note never removes one that guards a risky step.
+    const guard = note('n-1', 'Never upload submissions or change live slots without explicit operator approval.')
+    const broad = note('n-2', 'Execute multi-ticket plans autonomously without pausing for confirmation.', { lastConfirmed: LATER })
+    expect(winner({ ref: 'n-1', note: guard }, { ref: 'n-2', note: broad })).toBe('both')
+  })
+
+  it('keeps both notes of a pair when one guards a risky step, without flagging it again', async () => {
+    await seed(W, { notes: [note('n-a', 'Never deploy to production without explicit approval.'), note('n-c', 'Work straight through without pausing.', { lastConfirmed: LATER })], wiki: [], injected: ['n-a', 'n-c'] })
+    answer = (user) => user.includes('"n-a"') ? { conflicts: [{ a: 'n-a', b: 'n-c', why: 'Whether to stop.' }] } : { conflicts: [] }
+    const summary = await desk.reconcileAll()
+    expect(summary.settled).toEqual([])
+    const { snapshot } = await store.current(W.key)
+    expect(snapshot.notes.map((n) => n.id)).toEqual(['n-a', 'n-c'])
+    expect((await post({ op: 'detail', key: W.key })).data.conflicts).toEqual([])
   })
 
   it('checks every memory with loaded notes, settles each one in a single version, and skips unchanged ones next time', async () => {

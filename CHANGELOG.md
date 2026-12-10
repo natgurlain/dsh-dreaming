@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+- **A note that guards a risky step is never settled away.** When one note of a pair forbids or gates uploading, deploying, deleting, spending, trading or changing live systems without approval, and the other is a broader "work without pausing", the automatic pass keeps both (the first is an exception) and does not flag the pair again. Before, the newer broad note won and the safety rule was removed. The check's model is told the same.
+
 ## 0.7.0
 
 - **Contradictions are found and settled automatically.** After each automatic run, and a few minutes after DSH starts, every memory whose notes changed since its last check (or that was never checked) is checked for notes that contradict each other, one model call per memory. What the check finds is settled by rule, with no question to the user. In a project, the project's own note wins over a global one, and the global note stops loading there only. Within one memory, the note confirmed most recently wins, as a later correction replaces an earlier one. Each memory gets one new version for all its pairs.

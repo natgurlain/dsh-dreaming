@@ -45,14 +45,25 @@ export interface ReconcileSummary {
   failed: Array<{ name: string; error: string }>
 }
 
+const RISKY = /\b(upload|submi(t|ssion)|deploy|publish|releas|delet|drop|wipe|spend|pay|purchas|trad(e|ing)|transfer|live|production|prod\b|credential|secret|money|capital|order)/i
+const LIMIT = /\b(never|do not|don't|must not|not allowed|without (the )?(explicit |written )?(user'?s? |operator'?s? )?(approval|permission|confirmation|go-ahead|sign-off)|until (the )?(user|operator) (approves|confirms|says))/i
+
+/** The note stops or gates a risky, outward or irreversible step (uploading, deploying, deleting, spending, live systems). */
+export function guards(text: string): boolean {
+  return LIMIT.test(text) && RISKY.test(text)
+}
+
 /**
  * Which note of a contradicting pair wins, without asking: in a project, its
  * own note wins over a global one (the global note stays everywhere else);
  * within one memory, the note confirmed most recently wins, as a later
  * correction replaces an earlier one.
  */
-export function winner(a: { ref: string; note?: Note }, b: { ref: string; note?: Note }): 'a' | 'b' {
+export function winner(a: { ref: string; note?: Note }, b: { ref: string; note?: Note }): 'a' | 'b' | 'both' {
   if (a.ref.startsWith('g:') !== b.ref.startsWith('g:')) return a.ref.startsWith('g:') ? 'b' : 'a'
+  // A note that guards a risky step is an exception to a broader note, never replaced by it.
+  const guardA = guards(a.note?.text ?? '')
+  if (guardA !== guards(b.note?.text ?? '')) return 'both'
   const time = (side: { note?: Note }): string => `${side.note?.lastConfirmed ?? ''}|${side.note?.firstSeen ?? ''}`
   return time(b) > time(a) ? 'b' : 'a'
 }
@@ -235,6 +246,7 @@ export class MemoryDesk {
     const find = (id: string): Note | undefined => id.startsWith('g:') ? global?.notes.find((note) => note.id === id.slice(2)) : next.notes.find((note) => note.id === id)
     let next = current
     const entries: AutoSettlement[] = []
+    let kept = 0
     const stones: Note[] = []
     const now = new Date().toISOString()
     for (const pair of pairs) {
@@ -244,6 +256,12 @@ export class MemoryDesk {
       const hiddenNow = (id: string): boolean => id.startsWith('g:') && next.settled?.hiddenGlobal?.includes(id.slice(2)) === true
       if (a === undefined || b === undefined || hiddenNow(pair.a) || hiddenNow(pair.b)) continue
       const side = winner({ ref: pair.a, note: a }, { ref: pair.b, note: b })
+      if (side === 'both') {
+        // Not settled: remembered as kept both, so it is not flagged again.
+        next = settle(next, (s) => ({ ...s, kept: [...(s.kept ?? []), pairKey(pair.a, pair.b)] }))
+        kept += 1
+        continue
+      }
       const [keptRef, keptNote, lostRef, lostNote] = side === 'a' ? [pair.a, a, pair.b, b] : [pair.b, b, pair.a, a]
       if (lostRef.startsWith('g:')) {
         next = settle(next, (s) => ({ ...s, hiddenGlobal: [...(s.hiddenGlobal ?? []), lostRef.slice(2)] }))
@@ -253,7 +271,10 @@ export class MemoryDesk {
       }
       entries.push({ at: now, a: pair.a, b: pair.b, why: pair.why, kept: keptRef, keptText: keptNote.text, removed: lostRef, removedText: lostNote.text, ...(lostRef.startsWith('g:') ? {} : { note: lostNote, ...(loaded.has(lostRef) ? { wasLoaded: true } : {}) }) })
     }
-    if (entries.length === 0) return []
+    if (entries.length === 0) {
+      if (kept > 0) await this.dreamer.change(ref, `kept ${kept} pair${kept === 1 ? '' : 's'} where one note guards a risky step`, () => next)
+      return []
+    }
     const why = entries.length === 1 ? 'settled a contradiction by rule' : `settled ${entries.length} contradictions by rule`
     const after = await this.dreamer.change(ref, why, () => next)
     await this.store.addGlobalTombstones(stones)
