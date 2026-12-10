@@ -171,7 +171,11 @@ export interface HistoryHost {
   now?(): number
   /** How long to wait while busy, and between checks for host batches. */
   waitMs?: number
+  /** Waits before trying again after the job failed (a model call that broke off): 5, 10, 20, then every 30 minutes. */
+  retryMs?: readonly number[]
 }
+
+const RETRY_MS = [5, 10, 20, 30].map((minutes) => minutes * 60_000)
 
 const plural = (n: number, word: string): string => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`
 const count = (n: number): string => n.toLocaleString('en-US')
@@ -227,6 +231,9 @@ export class HistoryJob {
   private chats: ChatEntry[] = []
   private running: Promise<void> | undefined
   private controller: AbortController | undefined
+  private retry: NodeJS.Timeout | undefined
+  /** Failures in a row, for the wait before the next try. */
+  private failures = 0
   private saving: Promise<void> = Promise.resolve()
 
   constructor(private readonly host: HistoryHost) {}
@@ -326,6 +333,7 @@ export class HistoryJob {
     const state = await this.load()
     if (state === undefined || !state.active) return 'The history import is not running.'
     state.active = false
+    this.clearRetry()
     this.controller?.abort(new Error('stopped'))
     await this.running
     delete state.paused
@@ -341,6 +349,7 @@ export class HistoryJob {
 
   /** Stop working without changing what was asked for (the plugin is unloading). */
   async dispose(): Promise<void> {
+    this.clearRetry()
     this.controller?.abort(new Error('the plugin stopped'))
     await this.running
   }
@@ -387,14 +396,30 @@ export class HistoryJob {
 
   private runAll(): void {
     if (this.running !== undefined) return
+    this.clearRetry()
     const controller = new AbortController()
     this.controller = controller
     this.running = this.all(controller.signal).catch(async (error: unknown) => {
       if (controller.signal.aborted) return
       const message = error instanceof Error ? error.message : String(error)
-      this.host.log?.(`history import: ${message}`)
-      if (this.state !== undefined) { this.state.error = message; await this.save(false) }
+      // One failed model call must not end the job: try again after a wait that grows.
+      const waits = this.host.retryMs ?? RETRY_MS
+      const wait = waits[Math.min(this.failures, waits.length - 1)] ?? 30 * 60_000
+      this.failures += 1
+      const minutes = Math.max(1, Math.round(wait / 60_000))
+      this.host.log?.(`history import: ${message}; trying again in ${plural(minutes, 'minute')}`)
+      if (this.state !== undefined) { this.state.error = `${message} (trying again at ${new Date(this.now() + wait).toISOString()})`; await this.save(false) }
+      this.retry = setTimeout(() => {
+        this.retry = undefined
+        if (this.state?.active === true && this.state.mode === 'all') this.runAll()
+      }, wait)
+      this.retry.unref?.()
     }).finally(() => { this.running = undefined })
+  }
+
+  private clearRetry(): void {
+    if (this.retry !== undefined) clearTimeout(this.retry)
+    this.retry = undefined
   }
 
   /** With an automatic dream: read a few chats, then merge. */
@@ -420,6 +445,10 @@ export class HistoryJob {
     const state = this.state as HistoryState
     while (!signal.aborted && state.active) {
       const read = await this.read(this.host.settings.batchChats, this.host.settings.concurrency, signal, true)
+      if (read > 0) {
+        this.failures = 0
+        if (state.error !== undefined) { delete state.error; await this.save(false) }
+      }
       await this.nextFile()
       await this.mergeAll(signal)
       if (await this.finishIfDone()) return

@@ -106,7 +106,7 @@ describe('injection', () => {
 
   it('keeps the injected block within its byte cap, in proposed order', () => {
     const notes = Array.from({ length: 30 }, (_, i) => note(`n${i}`, { text: 'x'.repeat(100) }))
-    const chosen = chooseInjected(notes, notes.map((n) => n.id).reverse(), 600)
+    const chosen = chooseInjected(notes, notes.map((n) => n.id).reverse(), 600, NOW)
     expect(chosen[0]).toBe('n29')
     expect(chosen.length).toBeGreaterThan(0)
     expect(chosen.length).toBeLessThan(6)

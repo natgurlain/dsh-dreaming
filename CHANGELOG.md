@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3
+
+- **The history import no longer stops at one failed model call.** A call that broke off (for example "Request was aborted") ended the background job while it still counted as running, so it waited for the next restart. It now tries again after 5, 10, 20, then every 30 minutes; `/dream history` shows the error with the time of the next try, and the error goes away once chats are read again.
+- A test of the injected memory block no longer depends on today's date.
+
 ## 0.5.2
 
 - The check of moved skills also runs when the plugin starts, so a new version's checks apply without waiting for the next dream.

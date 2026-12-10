@@ -198,6 +198,23 @@ describe('the history import on this computer', () => {
     expect(await again().status()).toContain('History import finished')
   })
 
+  it('tries again after a model call broke off, instead of stopping for good', async () => {
+    await put(join(codexHome, 'sessions', '2026', '03', '01', 'rollout-x.jsonl'), codex('x', '/proj', '2026-03-01T10:00:00Z', ['preference: One.']))
+    let failed = 0
+    const flaky = new FakeLlm((pass, user) => {
+      if (pass === 'extract' && failed === 0) { failed += 1; throw new Error('Request was aborted') }
+      return model(pass, user)
+    })
+    const logged: string[] = []
+    const history = job({ llm: () => flaky, retryMs: [20], log: (line) => { logged.push(line) } })
+    await history.start({ all: true })
+    for (let i = 0; i < 200 && !(await history.status()).includes('History import finished'); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(failed).toBe(1)
+    expect(logged.some((line) => line.includes('Request was aborted') && line.includes('trying again'))).toBe(true)
+    expect(await history.status()).toContain('History import finished')
+    expect((await notes('/proj')).map((n) => n.text)).toEqual(['One.'])
+  })
+
   it('waits while a conversation is busy, and stops when asked', async () => {
     await put(join(codexHome, 'sessions', '2026', '03', '01', 'rollout-x.jsonl'), codex('x', '/proj', '2026-03-01T10:00:00Z', ['preference: One.']))
     let busy = true
