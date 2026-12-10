@@ -57,6 +57,9 @@ if (real === undefined) {
     note('n-e', 'The UI wireframes live in docs/wireframes.', 'fact'),
     note('n-f', 'Run pnpm test:guard before opening a pull request.', 'procedure'),
   ] })
+  // One pair the automatic check already settled: the older note lost.
+  const lost = note('n-old', 'Ask before running the full test suite.', 'preference', { lastConfirmed: '2026-01-01T00:00:00.000Z' })
+  await writeFile(join(memory, 'stores', project, 'settled.json'), JSON.stringify([{ at: NOW, a: 'n-old', b: 'n-f', why: 'Whether to run tests without asking.', kept: 'n-f', keptText: 'Run pnpm test:guard before opening a pull request.', removed: 'n-old', removedText: lost.text, note: lost, wasLoaded: true }]))
 } else {
   await cp(real, memory, { recursive: true, filter: (source) => !source.includes('/.git') })
 }
@@ -170,6 +173,12 @@ try {
     if (shots !== undefined) await page.screenshot({ path: join(shots, `memory-${scheme}.png`), fullPage: true })
 
     if (scheme === 'dark' && real === undefined) {
+      // Undo one automatic settlement: the note is back (an old one, so kept for search).
+      await section.getByRole('button', { name: 'Undo', exact: true }).click()
+      await until(async () => (await section.getByText('Settled automatically').count()) === 0, 'the automatic settlement to be undone')
+      await section.getByPlaceholder('Filter notes').fill('full test suite')
+      assert.ok(await section.getByText('Ask before running the full test suite.').isVisible())
+      await section.getByPlaceholder('Filter notes').fill('')
       // Keep the project's own commit rule: the global one is no longer loaded here.
       const first = section.locator('.dshMemPair').first()
       await first.getByRole('button', { name: 'Keep this one' }).first().click()

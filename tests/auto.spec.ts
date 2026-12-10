@@ -58,6 +58,14 @@ describe('automatic dreaming', () => {
     expect(await auto.latestReport()).toBe(report)
   })
 
+  it('checks for contradictions after the dreams and puts what it settled in the report', async () => {
+    let asked = 0
+    const checked = new AutoDreamer(dreamer, store, () => sessions, AUTO, { reconcile: async (stop) => { asked += 1; expect(stop()).toBe(false); return ['Contradictions settled (1).', ''] } })
+    await checked.tick()
+    expect(asked).toBe(1)
+    expect(await readFile(join(store.root, 'reports', 'latest.md'), 'utf8')).toContain('Contradictions settled (1).')
+  })
+
   it('waits for the interval, then only reads what is new', async () => {
     await auto.tick()
     const calls = llm.calls.length

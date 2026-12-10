@@ -78,6 +78,13 @@ window.__ModuleLoader__.load({
         'meta.projects': 'from {0} projects',
         'meta.unhelpful': 'did not help',
         'kind.preference': 'preference', 'kind.fact': 'fact', 'kind.procedure': 'how-to', 'kind.correction': 'correction', 'kind.decision': 'decision',
+        'auto.title': 'Settled automatically ({0})',
+        'auto.hint': 'Dreaming checks every memory after each run. A project\'s own note wins there over a global one; otherwise the newer note wins.',
+        'auto.kept': 'Kept',
+        'auto.removed': 'Removed',
+        'auto.hidden': 'Not loaded here (global)',
+        'auto.undo': 'Undo',
+        'store.settled': '{0} settled',
         undoHint: 'Every change is a new version: Undo, or /dream rollback in that project, takes it back.',
       },
       zh: {
@@ -129,6 +136,13 @@ window.__ModuleLoader__.load({
         'meta.projects': '来自 {0} 个项目',
         'meta.unhelpful': '没有帮助',
         'kind.preference': '偏好', 'kind.fact': '事实', 'kind.procedure': '做法', 'kind.correction': '纠正', 'kind.decision': '决定',
+        'auto.title': '已自动处理（{0}）',
+        'auto.hint': '每次整理后都会检查所有记忆。项目自己的笔记优先于全局笔记；否则保留较新的笔记。',
+        'auto.kept': '保留',
+        'auto.removed': '已删除',
+        'auto.hidden': '此处不加载（全局）',
+        'auto.undo': '撤销',
+        'store.settled': '已处理 {0} 处',
         undoHint: '每次更改都是一个新版本：撤销，或在该项目中使用 /dream rollback，即可恢复。',
       },
     }
@@ -218,6 +232,7 @@ window.__ModuleLoader__.load({
       const name = store.key === 'global' ? tr('global') : store.host === undefined ? store.name : `${store.name} (${store.host})`
       const parts = [name, tr('store.notes', store.notes)]
       if (store.conflicts > 0) parts.push(`⚠ ${tr('store.conflicts', store.conflicts)}`)
+      if (store.settled > 0) parts.push(tr('store.settled', store.settled))
       return parts.join(' · ')
     }
 
@@ -354,6 +369,14 @@ window.__ModuleLoader__.load({
               : h(React.Fragment, null,
                 h('p', { className: 'dshMemHint' }, tr('conflicts.hint')),
                 detail.conflicts.map((pair) => h(Pair, { key: `${pair.a}|${pair.b}`, pair, tr, locked, act })))),
+          (detail.autoSettled ?? []).length === 0 ? null : h('details', { className: 'dshMemCard', open: true },
+            h('summary', null, tr('auto.title', detail.autoSettled.length)),
+            h('p', { className: 'dshMemHint' }, tr('auto.hint')),
+            h('ul', { className: 'dshMemList' }, detail.autoSettled.map((entry) => h('li', { key: `${entry.at}|${entry.removed}`, className: 'dshMemNote' },
+              entry.why === '' ? null : h('p', { className: 'dshMemMeta' }, `${entry.why} · ${moment(entry.at)}`),
+              h('p', { className: 'dshMemText' }, h('span', { className: 'dshMemTag' }, tr('auto.kept')), entry.keptText),
+              h('p', { className: 'dshMemText', style: { color: 'var(--dsw-alias-label-tertiary)' } }, h('span', { className: 'dshMemTag' }, entry.removed.startsWith('g:') ? tr('auto.hidden') : tr('auto.removed')), entry.removedText),
+              locked ? null : h('div', { className: 'dshMemRow' }, h('button', { type: 'button', className: 'dshMemLink', onClick: () => { void act({ op: 'restore', at: entry.at, removed: entry.removed }) } }, tr('auto.undo'))))))),
           h('div', { className: 'dshMemCard' },
             h('h3', { className: 'dshMemCardTitle' }, tr('loaded.title')),
             loaded.length === 0 ? h('p', { className: 'dshMemHint' }, tr('loaded.none')) : h('ul', { className: 'dshMemList' }, loaded.map((note) => h(NoteItem, { key: note.id, note, tr, locked, act })))),

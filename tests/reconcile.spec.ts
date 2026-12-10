@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { Dreamer } from '../src/dreamer.ts'
 import type { DreamSettings } from '../src/pipeline/run.ts'
 import { parseConflicts } from '../src/pipeline/conflicts.ts'
-import { MemoryDesk, storeLabel } from '../src/reconcile.ts'
+import { MemoryDesk, renderReconcile, storeLabel, winner } from '../src/reconcile.ts'
 import { MemoryStore, storeFor } from '../src/store.ts'
 import type { MemorySnapshot, Note, StoreRef } from '../src/types.ts'
 import { FakeLlm, FakeSessions, tempRoot, type Pass } from './support/fakes.ts'
@@ -136,5 +136,61 @@ describe('notes by hand', () => {
   it('names workspaces mirrored from an SSH host by project and host', () => {
     expect(storeLabel({ key: 'ws-1', cwd: '/Users/me/.dsh/remote/jupyter/workspaces/home_pawel_repos_leitro' })).toEqual({ name: 'leitro', host: 'jupyter' })
     expect(storeLabel({ key: 'ws-2', cwd: '/Users/me/code/godsview' })).toEqual({ name: 'godsview' })
+  })
+})
+
+describe('the automatic pass', () => {
+  const LATER = new Date(Date.now() + 60_000).toISOString()
+  beforeEach(async () => {
+    // n-c is the later correction.
+    await seed(W, { notes: [note('n-a', 'Never commit or push unless the user asks.'), note('n-b', 'Draft a plan and wait for approval.'), note('n-c', 'Do not pause for approval.', { lastConfirmed: LATER }), note('n-d', 'An old fact.')], wiki: [], injected: ['n-a', 'n-b', 'n-c'] })
+    answer = (user) => user.includes('"n-a"')
+      ? { conflicts: [{ a: 'g:n-g1', b: 'n-a', why: 'Whether to commit.' }, { a: 'n-b', b: 'n-c', why: 'Whether to wait.' }] }
+      : { conflicts: [] }
+  })
+
+  it('picks the project note over a global one, and otherwise the newer note', () => {
+    expect(winner({ ref: 'g:n-1', note: note('n-1', 'x', { lastConfirmed: LATER }) }, { ref: 'n-2', note: note('n-2', 'y') })).toBe('b')
+    expect(winner({ ref: 'n-1', note: note('n-1', 'x') }, { ref: 'n-2', note: note('n-2', 'y', { lastConfirmed: LATER }) })).toBe('b')
+    expect(winner({ ref: 'n-1', note: note('n-1', 'x', { lastConfirmed: LATER }) }, { ref: 'n-2', note: note('n-2', 'y') })).toBe('a')
+  })
+
+  it('checks every memory with loaded notes, settles each one in a single version, and skips unchanged ones next time', async () => {
+    const before = await store.head(W.key)
+    const summary = await desk.reconcileAll()
+    expect(summary.checked).toBe(2)
+    expect(summary.settled.map((entry) => [entry.name, entry.entries.map((e) => e.removed)])).toEqual([['leitro', ['g:n-g1', 'n-b']]])
+    expect(await store.head(W.key)).toBe(before + 1)
+    const { snapshot } = await store.current(W.key)
+    expect(snapshot.notes.map((n) => n.id)).toEqual(['n-a', 'n-c', 'n-d'])
+    expect(snapshot.settled?.hiddenGlobal).toEqual(['n-g1'])
+    expect(dreamer.contextFor('/Users/me/code/leitro')).not.toContain('Always commit')
+    const calls = llm.count('conflicts')
+    expect((await desk.reconcileAll()).checked).toBe(0)
+    expect(llm.count('conflicts')).toBe(calls)
+    const report = renderReconcile(summary).join('\n')
+    expect(report).toContain('Contradictions settled (2)')
+    expect(report).toContain('removed: "Draft a plan and wait for approval."')
+  })
+
+  it('Undo on one settlement puts the note back where it was and keeps the pair from coming back', async () => {
+    await desk.reconcileAll()
+    const detail = (await post({ op: 'detail', key: W.key })).data
+    expect(detail.autoSettled).toHaveLength(2)
+    const entry = detail.autoSettled.find((e: { removed: string }) => e.removed === 'n-b')
+    const back = await post({ op: 'restore', key: W.key, at: entry.at, removed: 'n-b' })
+    expect(back.data.notes.find((n: { id: string; loaded: boolean }) => n.id === 'n-b')?.loaded).toBe(true)
+    expect(back.data.autoSettled).toHaveLength(1)
+    await post({ op: 'restore', key: W.key, at: entry.at, removed: 'g:n-g1' })
+    expect(dreamer.contextFor('/Users/me/code/leitro')).toContain('Always commit')
+    // Changed memory is checked again, but the pairs the user took back stay.
+    await desk.reconcileAll()
+    expect((await store.current(W.key)).snapshot.notes.map((n) => n.id)).toContain('n-b')
+  })
+
+  it('does nothing to a copy of another machine\'s memory', async () => {
+    desk = new MemoryDesk(store, dreamer, () => true)
+    expect(await desk.reconcileAll()).toEqual({ checked: 0, settled: [], failed: [] })
+    expect(llm.count('conflicts')).toBe(0)
   })
 })

@@ -124,7 +124,9 @@ The result is staged as a new version with a readable diff. In automatic mode it
 
 Settings → **Memory** shows what dreaming keeps, for global memory or one project: the notes loaded into every chat there, the global notes it loads too, the notes kept for search, and the project's skills. You can filter notes, reword or forget one, and undo the last change.
 
-**Check for contradictions** asks the model, in one call, which loaded notes tell the agent opposite things (for example "never push unless asked" in a project and "merge and push when approved" from global memory). For each pair, keep one, keep both if they are about different situations, or merge them into one note. A global note that loses stops loading in that project only; "Load here again" brings it back. Every change is a new memory version: Undo on the page, or `/dream rollback` in that project, takes it back. A copy of another machine's memory (dsh-remote) is shown but not changed here.
+**Automatically.** After each automatic run, and a few minutes after DSH starts, every memory whose notes changed since its last check is checked for contradictions, and each pair is settled by rule: in a project, its own note wins over a global one (the global note stops loading there only); within one memory, the newer note wins. The report and the page's "Settled automatically" list show every pair, each with its own Undo. `reconcile: false` turns it off.
+
+**By hand.** **Check for contradictions** asks the model, in one call, which loaded notes tell the agent opposite things (for example "never push unless asked" in a project and "merge and push when approved" from global memory). For each pair, keep one, keep both if they are about different situations, or merge them into one note. A global note that loses stops loading in that project only; "Load here again" brings it back. Every change is a new memory version: Undo on the page, or `/dream rollback` in that project, takes it back. A copy of another machine's memory (dsh-remote) is shown but not changed here.
 
 ## Commands
 

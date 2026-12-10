@@ -19,7 +19,10 @@ import { registerCommand, type CommandRegistryLike } from './command.ts'
 import { AutoDreamer } from './auto.ts'
 import { Dreamer } from './dreamer.ts'
 import { isLlmLike, type LlmLike, type ModelChoice } from './llm.ts'
-import { MEMORY_API_PATH, MemoryDesk } from './reconcile.ts'
+import { MEMORY_API_PATH, MemoryDesk, renderReconcile } from './reconcile.ts'
+
+/** How long after start the first contradiction check waits, so DSH starts up undisturbed. */
+const RECONCILE_DELAY_MS = 3 * 60_000
 import { MemoryStore } from './store.ts'
 import { SkillBook } from './skill-book.ts'
 import { registerTools } from './tools.ts'
@@ -62,6 +65,8 @@ export interface Config {
   autoSkills?: boolean
   archiveSkillsAfterDays?: number
   shareSkills?: boolean
+  /** Check changed memories for contradicting notes after each automatic run and settle them by rule. */
+  reconcile?: boolean
   backup?: { git?: { enabled?: boolean; remote?: string; branch?: string } }
   import?: {
     history?: boolean; all?: boolean; chatsPerRun?: number; concurrency?: number; chatChars?: number; batchChats?: number
@@ -90,6 +95,7 @@ export const Config: z<Config, ResolvedConfig> = z.object({
   candidatesPerCall: z.number().step(1).min(10).default(150),
   injectMemory: z.boolean().default(true).description('Load applied memory into every new session.'),
   root: z.string().description('Where memory is kept; defaults to ~/.dsh/dreaming.'),
+  reconcile: z.boolean().default(true).description('After each automatic run (and once at start), check every changed memory for notes that contradict each other and settle them: a project\'s own note wins there over a global one, otherwise the newer note wins. Settings → Memory takes any of them back.'),
   auto: z.object({
     enabled: z.boolean().default(true).description('Dream automatically in the background.'),
     intervalHours: z.number().min(1).default(24).description('Hours between automatic dreams.'),
@@ -231,6 +237,7 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
     })
   }
 
+  const desk = new MemoryDesk(store, dreamer, copied)
   const auto = new AutoDreamer(dreamer, store, sessions, {
     enabled: config.auto.enabled,
     intervalHours: config.auto.intervalHours,
@@ -248,6 +255,7 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
     afterRun: () => { void backup.now('Dream run') },
     ...(copied() ? {} : { history }),
     ...(config.skills ? { book } : {}),
+    ...(config.reconcile ? { reconcile: async (stop: () => boolean) => renderReconcile(await desk.reconcileAll(stop)) } : {}),
     ...(config.skills && config.shareSkills ? { shareSkills: () => copied() ? Promise.resolve(undefined) : dreamer.shareSkills() } : {}),
   })
 
@@ -286,11 +294,19 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
       void book.recheckShared().then((moved) => { if (moved.length > 0) warn(`back in their workspace only: ${moved.join(', ')}`) }).catch((error: unknown) => warn(`skills for every workspace: ${String(error)}`))
     }
     auto.start()
-    return () => { void auto.stop() }
+    // Memories never checked, or changed since, are checked soon after start, not only after the next run.
+    let stopped = false
+    const first = config.reconcile && !copied() ? setTimeout(() => {
+      void desk.reconcileAll(() => stopped).then((summary) => {
+        const count = summary.settled.reduce((sum, entry) => sum + entry.entries.length, 0)
+        if (count > 0) warn(`settled ${count} contradiction${count === 1 ? '' : 's'} in ${summary.settled.map((entry) => entry.name).join(', ')}; see Settings → Memory`)
+        for (const failure of summary.failed) warn(`could not check ${failure.name} for contradictions: ${failure.error}`)
+      }).catch((error: unknown) => warn(`contradictions: ${String(error)}`))
+    }, RECONCILE_DELAY_MS) : undefined
+    return () => { stopped = true; if (first !== undefined) clearTimeout(first); void auto.stop() }
   }, 'dreaming: automatic dreams')
 
   // The Memory page in Settings (client.js) asks here, on DSH's `/api` channel, which only the owner can use.
-  const desk = new MemoryDesk(store, dreamer, copied)
   ctx.inject(['connection' as never], (inner) => {
     inner.effect(() => {
       const registry = (inner.get('connection' as never) as { fetch?: { register(route: { path: string; methods: readonly 'POST'[]; requestBody: 'buffered'; fetch: (request: Request) => Promise<Response> }): () => unknown } } | undefined)?.fetch

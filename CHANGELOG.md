@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+
+- **Contradictions are found and settled automatically.** After each automatic run, and a few minutes after DSH starts, every memory whose notes changed since its last check (or that was never checked) is checked for notes that contradict each other, one model call per memory. What the check finds is settled by rule, with no question to the user. In a project, the project's own note wins over a global one, and the global note stops loading there only. Within one memory, the note confirmed most recently wins, as a later correction replaces an earlier one. Each memory gets one new version for all its pairs.
+- The dream report lists what was settled. Settings → Memory shows it under "Settled automatically", with an Undo for each pair that puts the losing note back and keeps the pair from being settled again. Turn it off with `reconcile: false`.
+
 ## 0.6.0
 
 - **Memory page** in Settings. Pick global memory or a project (folders mirrored from an SSH host show the host) and see what is loaded into every chat there, the global notes it loads too, the notes kept for search, and its skills. Filter notes, reword one, or forget one. Undo takes back the last change, and every change is a new memory version, so `/dream rollback` takes it back too.

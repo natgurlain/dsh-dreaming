@@ -62,6 +62,8 @@ export interface AutoHost {
   /** Moves workspace skills that fit any project to global memory. */
   shareSkills?(): Promise<DreamRecord | undefined>
   log?(message: string): void
+  /** Checks every changed memory for notes that contradict each other and settles them; returns report lines. */
+  reconcile?(stop: () => boolean): Promise<string[]>
   /** The run is over and its report written. */
   afterRun?(): void
   /** The one-time import of old chats: a few with every run, and a line in the report. */
@@ -240,6 +242,15 @@ export class AutoDreamer {
         this.log(`skills for every workspace: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
+    // After the dreams and the global pass, so the check sees the memory they made.
+    let contradictions: string[] = []
+    if (!paused && !this.stopped && this.host.reconcile !== undefined) {
+      try {
+        contradictions = await this.host.reconcile(() => this.stopped)
+      } catch (error) {
+        this.log(`contradictions: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
     // After reading the sessions, so skills used in them count as used.
     if (!paused && !this.stopped && !dreams.some((dream) => dream.record.status === 'failed')) {
       for (const ref of await this.store.stores()) await this.host.book?.archiveUnused(ref)
@@ -253,7 +264,7 @@ export class AutoDreamer {
         ? Date.now() + this.settings.retryAfterMinutes * 60_000
         : Date.parse(startedAt) + this.settings.intervalHours * 3_600_000).toISOString()
     const history = await this.host.history?.reportLine().catch(() => undefined)
-    const report = await this.renderReport({ startedAt, finishedAt, dreams, skills, failed, nextRunAt, paused, ...(history === undefined ? {} : { history }) })
+    const report = await this.renderReport({ startedAt, finishedAt, dreams, skills, failed, nextRunAt, paused, contradictions, ...(history === undefined ? {} : { history }) })
     const reportPath = join(this.store.root, 'reports', `${startedAt.replace(/[:.]/g, '-')}.md`)
     await writePrivate(reportPath, report)
     await writePrivate(join(this.store.root, 'reports', 'latest.md'), report)
@@ -283,12 +294,13 @@ export class AutoDreamer {
     }
   }
 
-  private async renderReport(run: { startedAt: string; finishedAt: string; dreams: AutoRunResult['dreams']; skills: readonly SkillEvent[]; failed: number; nextRunAt: string; paused: boolean; history?: string }): Promise<string> {
+  private async renderReport(run: { startedAt: string; finishedAt: string; dreams: AutoRunResult['dreams']; skills: readonly SkillEvent[]; failed: number; nextRunAt: string; paused: boolean; history?: string; contradictions?: string[] }): Promise<string> {
     const { startedAt, finishedAt, dreams, skills, failed, nextRunAt, paused } = run
+    const contradictions = run.contradictions ?? []
     const lines = [`# Dream report, ${startedAt.slice(0, 16).replace('T', ' ')} UTC`, '', ...(run.history === undefined ? [] : [run.history, ''])]
     if (paused) lines.push(`Paused because you were active; the remaining workspaces are dreamed after ${nextRunAt.slice(11, 16)} UTC once you have been idle for ${this.settings.idleMinutes} minutes.`, '')
     if (dreams.length === 0) {
-      lines.push('No workspace had new sessions. Memory is unchanged.', '', ...renderSkillEvents(skills))
+      lines.push(contradictions.length > 0 ? 'No workspace had new sessions.' : 'No workspace had new sessions. Memory is unchanged.', '', ...contradictions, ...renderSkillEvents(skills))
       return `${lines.join('\n').trimEnd()}\n`
     }
     const applied = dreams.filter((dream) => dream.applied !== undefined)
@@ -299,7 +311,7 @@ export class AutoDreamer {
     const used = [tokens > 0 ? `${formatTokens(tokens)} tokens` : '', models.length > 0 ? `on ${models.join(', ')}` : ''].filter((part) => part !== '').join(' ')
     lines.push(`Read ${sessionsRead} session${sessionsRead === 1 ? '' : 's'} across ${dreams.length} store${dreams.length === 1 ? '' : 's'}; updated memory for ${applied.length}. ${calls} model calls${used === '' ? '' : ` (${used})`}; finished ${finishedAt.slice(11, 16)} UTC.`, '')
     if (failed > 0) lines.push(`${failed} failed; the next try is at ${nextRunAt.slice(11, 16)} UTC. Sessions in a failed workspace are read again then.`, '')
-    lines.push('Undo any of these with `/dream rollback` in that workspace (`/dream rollback global` for global memory).', '', ...renderSkillEvents(skills))
+    lines.push('Undo any of these with `/dream rollback` in that workspace (`/dream rollback global` for global memory).', '', ...contradictions, ...renderSkillEvents(skills))
     for (const dream of dreams) {
       lines.push(`---`, '', `**${dream.record.store.cwd ?? 'global (all workspaces)'}**: ${dream.note}`, '')
       const diff = await this.store.readDiff(dream.record.id)

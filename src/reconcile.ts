@@ -17,7 +17,45 @@ import type { ConflictInput, ConflictPair } from './pipeline/conflicts.ts'
 
 export const MEMORY_API_PATH = '/api/dreaming.memory'
 const CONFLICTS_FILE = 'conflicts.json'
+const SETTLED_FILE = 'settled.json'
 const MAX_TEXT = 600
+/** Automatic settlements kept per memory, newest first, for the page's per-pair Undo. */
+const MAX_SETTLED = 50
+
+/** One pair settled without the user; `removed` is the note that lost (`g:` for a global note only hidden here). */
+export interface AutoSettlement {
+  at: string
+  a: string
+  b: string
+  why: string
+  kept: string
+  keptText: string
+  removed: string
+  removedText: string
+  /** The removed workspace note, so Undo can put it back. */
+  note?: Note
+  /** It was loaded into every chat. */
+  wasLoaded?: boolean
+}
+
+/** What one automatic pass did, for the dream report. */
+export interface ReconcileSummary {
+  checked: number
+  settled: Array<{ store: StoreRef; name: string; entries: AutoSettlement[] }>
+  failed: Array<{ name: string; error: string }>
+}
+
+/**
+ * Which note of a contradicting pair wins, without asking: in a project, its
+ * own note wins over a global one (the global note stays everywhere else);
+ * within one memory, the note confirmed most recently wins, as a later
+ * correction replaces an earlier one.
+ */
+export function winner(a: { ref: string; note?: Note }, b: { ref: string; note?: Note }): 'a' | 'b' {
+  if (a.ref.startsWith('g:') !== b.ref.startsWith('g:')) return a.ref.startsWith('g:') ? 'b' : 'a'
+  const time = (side: { note?: Note }): string => `${side.note?.lastConfirmed ?? ''}|${side.note?.firstSeen ?? ''}`
+  return time(b) > time(a) ? 'b' : 'a'
+}
 
 interface SavedCheck { version: number; globalVersion: number; checkedAt: string; pairs: ConflictPair[] }
 
@@ -77,7 +115,8 @@ export class MemoryDesk {
       const { version, snapshot } = await this.dreamer.memory(ref.key)
       const check = await this.store.readStoreFile<SavedCheck | undefined>(ref.key, CONFLICTS_FILE, undefined)
       const conflicts = check === undefined ? 0 : this.openPairs(check.pairs, snapshot, await this.globalSnapshot(ref)).length
-      return { key: ref.key, ...(ref.cwd === undefined ? {} : { cwd: ref.cwd }), ...storeLabel(ref), version, notes: snapshot.notes.length, loaded: snapshot.injected.length, conflicts, ...(check === undefined ? {} : { checkedAt: check.checkedAt }) }
+      const settledCount = (await this.store.readStoreFile<AutoSettlement[]>(ref.key, SETTLED_FILE, [])).length
+      return { key: ref.key, ...(ref.cwd === undefined ? {} : { cwd: ref.cwd }), ...storeLabel(ref), version, notes: snapshot.notes.length, loaded: snapshot.injected.length, conflicts, settled: settledCount, ...(check === undefined ? {} : { checkedAt: check.checkedAt }) }
     }))
     const shown = rows.filter((row) => row.key === 'global' || row.notes > 0)
     shown.sort((a, b) => a.key === 'global' ? -1 : b.key === 'global' ? 1 : a.name.localeCompare(b.name) || (a.host ?? '').localeCompare(b.host ?? ''))
@@ -123,6 +162,7 @@ export class MemoryDesk {
       canUndo: [0, ...versions].some((n) => n < version) && version > 0,
       busy: this.dreamer.busy(ref.key), readOnly: this.readOnly(),
       notes: notes.map(noteRow), globalLoaded, conflicts, skills,
+      autoSettled: (await this.store.readStoreFile<AutoSettlement[]>(ref.key, SETTLED_FILE, [])).map(({ note: _note, ...entry }) => entry),
       ...(check === undefined ? {} : { checkedAt: check.checkedAt, checkedStale: check.version !== version || (global !== undefined && check.globalVersion !== (await this.store.head('global'))) }),
     }
   }
@@ -139,6 +179,105 @@ export class MemoryDesk {
     ]
     const pairs = await this.dreamer.findConflicts(ref, inputs)
     await this.store.writeStoreFile(ref.key, CONFLICTS_FILE, { version, globalVersion: await this.store.head('global'), checkedAt: new Date().toISOString(), pairs } satisfies SavedCheck)
+    return this.detail(ref.key)
+  }
+
+  /**
+   * Check every memory whose notes changed since its last check (or that was
+   * never checked), and settle what the check finds by `winner`. Each memory
+   * gets one new version for all its pairs; the page lists them with an Undo.
+   * @param stop - asked between memories; true ends the pass early.
+   */
+  async reconcileAll(stop: () => boolean = () => false): Promise<ReconcileSummary> {
+    // One pass at a time: the startup pass and a dream run's may overlap.
+    this.pass ??= this.reconcilePass(stop).finally(() => { this.pass = undefined })
+    return this.pass
+  }
+
+  private pass: Promise<ReconcileSummary> | undefined
+
+  private async reconcilePass(stop: () => boolean): Promise<ReconcileSummary> {
+    const summary: ReconcileSummary = { checked: 0, settled: [], failed: [] }
+    if (this.readOnly()) return summary
+    const refs = (await this.store.stores()).sort((a, b) => a.key === 'global' ? -1 : b.key === 'global' ? 1 : 0)
+    const globalHead = async (): Promise<number> => this.store.head('global')
+    for (const ref of refs) {
+      if (stop()) break
+      if (this.dreamer.busy(ref.key)) continue
+      const { version, snapshot } = await this.dreamer.memory(ref.key)
+      if (snapshot.injected.length === 0) continue
+      const saved = await this.store.readStoreFile<SavedCheck | undefined>(ref.key, CONFLICTS_FILE, undefined)
+      if (saved !== undefined && saved.version === version && (ref.key === 'global' || saved.globalVersion === await globalHead())) continue
+      const name = storeLabel(ref)
+      const label = name.host === undefined ? name.name : `${name.name} (${name.host})`
+      try {
+        await this.check(ref.key)
+        summary.checked += 1
+        const entries = await this.settleAll(ref)
+        if (entries.length > 0) summary.settled.push({ store: ref, name: label, entries })
+      } catch (error) {
+        summary.failed.push({ name: label, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    return summary
+  }
+
+  /** Settle every open pair of one memory by `winner`, as one new version. */
+  async settleAll(ref: StoreRef): Promise<AutoSettlement[]> {
+    const { version: before, snapshot: current } = await this.store.current(ref.key)
+    const global = await this.globalSnapshot(ref)
+    const check = await this.store.readStoreFile<SavedCheck | undefined>(ref.key, CONFLICTS_FILE, undefined)
+    if (check === undefined) return []
+    const pairs = this.openPairs(check.pairs, current, global)
+    if (pairs.length === 0) return []
+    const isGlobalStore = ref.key === 'global'
+    const loaded = new Set(current.injected)
+    const find = (id: string): Note | undefined => id.startsWith('g:') ? global?.notes.find((note) => note.id === id.slice(2)) : next.notes.find((note) => note.id === id)
+    let next = current
+    const entries: AutoSettlement[] = []
+    const stones: Note[] = []
+    const now = new Date().toISOString()
+    for (const pair of pairs) {
+      const a = find(pair.a)
+      const b = find(pair.b)
+      // An earlier pair already removed one of them.
+      const hiddenNow = (id: string): boolean => id.startsWith('g:') && next.settled?.hiddenGlobal?.includes(id.slice(2)) === true
+      if (a === undefined || b === undefined || hiddenNow(pair.a) || hiddenNow(pair.b)) continue
+      const side = winner({ ref: pair.a, note: a }, { ref: pair.b, note: b })
+      const [keptRef, keptNote, lostRef, lostNote] = side === 'a' ? [pair.a, a, pair.b, b] : [pair.b, b, pair.a, a]
+      if (lostRef.startsWith('g:')) {
+        next = settle(next, (s) => ({ ...s, hiddenGlobal: [...(s.hiddenGlobal ?? []), lostRef.slice(2)] }))
+      } else {
+        next = dropNotes(next, new Set([lostRef]))
+        if (isGlobalStore) stones.push(lostNote)
+      }
+      entries.push({ at: now, a: pair.a, b: pair.b, why: pair.why, kept: keptRef, keptText: keptNote.text, removed: lostRef, removedText: lostNote.text, ...(lostRef.startsWith('g:') ? {} : { note: lostNote, ...(loaded.has(lostRef) ? { wasLoaded: true } : {}) }) })
+    }
+    if (entries.length === 0) return []
+    const why = entries.length === 1 ? 'settled a contradiction by rule' : `settled ${entries.length} contradictions by rule`
+    const after = await this.dreamer.change(ref, why, () => next)
+    await this.store.addGlobalTombstones(stones)
+    if (check.version === before) await this.store.writeStoreFile(ref.key, CONFLICTS_FILE, { ...check, version: after, ...(isGlobalStore ? { globalVersion: after } : {}) })
+    const log = await this.store.readStoreFile<AutoSettlement[]>(ref.key, SETTLED_FILE, [])
+    await this.store.writeStoreFile(ref.key, SETTLED_FILE, [...entries, ...log].slice(0, MAX_SETTLED))
+    return entries
+  }
+
+  /** Take one automatic settlement back: the losing note returns, and the pair is kept both. */
+  async restore(body: Record<string, unknown>): Promise<unknown> {
+    this.guard()
+    const ref = await this.ref(body.key)
+    const log = await this.store.readStoreFile<AutoSettlement[]>(ref.key, SETTLED_FILE, [])
+    const entry = log.find((item) => item.at === body.at && item.removed === body.removed)
+    if (entry === undefined) throw new Error('that change is no longer listed')
+    await this.dreamer.change(ref, `put back note ${entry.removed.replace(/^g:/, 'global ')}, which a contradiction check had removed`, (current) => {
+      let next = settle(current, (s) => ({ ...s, kept: [...(s.kept ?? []), pairKey(entry.a, entry.b)], ...(entry.removed.startsWith('g:') ? { hiddenGlobal: (s.hiddenGlobal ?? []).filter((id) => id !== entry.removed.slice(2)) } : {}) }))
+      if (entry.note !== undefined && !next.notes.some((note) => note.id === entry.removed)) {
+        next = { ...next, notes: [...next.notes, entry.note], injected: entry.wasLoaded === true ? [...next.injected, entry.removed] : next.injected }
+      }
+      return next
+    })
+    await this.store.writeStoreFile(ref.key, SETTLED_FILE, log.filter((item) => item !== entry))
     return this.detail(ref.key)
   }
 
@@ -256,6 +395,7 @@ export class MemoryDesk {
         edit: (b) => this.edit(b),
         unhide: (b) => this.unhide(b),
         undo: (b) => this.undo(b),
+        restore: (b) => this.restore(b),
       }
       const op = typeof body.op === 'string' ? ops[body.op] : undefined
       if (op === undefined) return json({ ok: false, error: 'bad-request', message: 'unknown op' }, 400)
@@ -268,4 +408,22 @@ export class MemoryDesk {
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+}
+
+/** The dream report's lines for one automatic pass (none when it found nothing). */
+export function renderReconcile(summary: ReconcileSummary): string[] {
+  const lines: string[] = []
+  const count = summary.settled.reduce((sum, entry) => sum + entry.entries.length, 0)
+  if (count > 0) {
+    lines.push(`Contradictions settled (${count}), checked in ${summary.checked} memor${summary.checked === 1 ? 'y' : 'ies'}. A project's own note wins over a global one there; otherwise the newer note wins. Settings → Memory takes any of them back.`, '')
+    for (const { name, entries } of summary.settled) {
+      for (const entry of entries) {
+        lines.push(`- **${name}**: kept "${entry.keptText}"`, `  - ${entry.removed.startsWith('g:') ? 'no longer loaded here (global)' : 'removed'}: "${entry.removedText}"`)
+      }
+    }
+    lines.push('')
+  }
+  for (const { name, error } of summary.failed) lines.push(`Could not check ${name} for contradictions: ${error}`)
+  if (summary.failed.length > 0) lines.push('')
+  return lines
 }
