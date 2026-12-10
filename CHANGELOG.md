@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- **Memory page** in Settings. Pick global memory or a project (folders mirrored from an SSH host show the host) and see what is loaded into every chat there, the global notes it loads too, the notes kept for search, and its skills. Filter notes, reword one, or forget one. Undo takes back the last change, and every change is a new memory version, so `/dream rollback` takes it back too.
+- **Contradictions.** "Check for contradictions" asks the dreaming model, in one call, which loaded notes of a project (and the global notes it loads) tell the agent opposite things. Settle each pair: keep one, keep both, or merge them into one note. A global note that loses is only stopped from loading in that project, and "Load here again" brings it back. A pair kept both is not shown again. Later dreams keep these decisions.
+- A global note forgotten on the page is not promoted again, as with `/dream rollback global`.
+- `pnpm run smoke` runs the page in a real DSH with a home folder of its own.
+
 ## 0.5.3
 
 - **The history import no longer stops at one failed model call.** A call that broke off (for example "Request was aborted") ended the background job while it still counted as running, so it waited for the next restart. It now tries again after 5, 10, 20, then every 30 minutes; `/dream history` shows the error with the time of the next try, and the error goes away once chats are read again.

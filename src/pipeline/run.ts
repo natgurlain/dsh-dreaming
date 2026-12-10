@@ -302,7 +302,7 @@ export async function runDream(deps: DreamDeps, record: DreamRecord, request: Dr
       return rest
     })
 
-    const staged: MemorySnapshot = { notes, wiki, injected }
+    const staged: MemorySnapshot = { notes, wiki, injected, ...(base.settled === undefined ? {} : { settled: base.settled }) }
     await store.writeStaged(record.id, staged)
     for (const rejection of rejections) quarantine.push({ rejectedOp: rejection.op, reason: rejection.reason })
     await store.writeQuarantine(record.id, quarantine)

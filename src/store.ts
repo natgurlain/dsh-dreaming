@@ -399,6 +399,25 @@ export class MemoryStore {
     if (record.status === 'completed') await this.recordLedger(record, 'discarded')
   }
 
+  /** A small file of a store's own, outside its versions (e.g. the last conflict check). */
+  async readStoreFile<T>(key: string, name: string, fallback: T): Promise<T> {
+    return readJson<T>(join(this.storeDir(key), name), fallback)
+  }
+
+  async writeStoreFile(key: string, name: string, value: unknown): Promise<void> {
+    await ensureDir(this.storeDir(key))
+    await writeJson(join(this.storeDir(key), name), value)
+  }
+
+  /** Global notes the user removed: the next global pass does not promote them straight back. */
+  async addGlobalTombstones(notes: readonly Note[]): Promise<void> {
+    const removed = notes.filter((note) => note.derivedFrom !== undefined && note.derivedFrom.length > 0)
+    if (removed.length === 0) return
+    const stones = await this.globalTombstones()
+    for (const note of removed) stones.push((note.derivedFrom ?? []).map((link) => `${link.store}:${link.note}`).sort())
+    await writeJson(join(this.storeDir('global'), 'tombstones.json'), stones)
+  }
+
   /** Link sets of global notes the user rolled back (see `pipeline/global.ts`). */
   async globalTombstones(): Promise<string[][]> {
     return readJson<string[][]>(join(this.storeDir('global'), 'tombstones.json'), [])

@@ -61,6 +61,16 @@ export interface MemorySnapshot {
   wiki: WikiPage[]
   /** Ids of notes rendered into the injected context (layer 4). */
   injected: string[]
+  /** What the user settled on the Memory page; kept by every later version. */
+  settled?: Settled
+}
+
+/** The user's decisions about conflicting notes (see `reconcile.ts`). */
+export interface Settled {
+  /** Pairs the user chose to keep both of, as `a|b` with the ids sorted; `g:` marks a global note. */
+  kept?: string[]
+  /** Global notes this workspace does not load, because one of its own notes says otherwise. */
+  hiddenGlobal?: string[]
 }
 
 /** A memory store: `global` or one workspace. */

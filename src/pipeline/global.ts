@@ -141,7 +141,7 @@ export async function runGlobalDream(deps: { store: MemoryStore; llm: LlmLike; m
       stats = result
     }
     const injected = chooseInjected(notes, [...notes].sort((a, b) => (b.derivedFrom?.length ?? 0) - (a.derivedFrom?.length ?? 0)).map((note) => note.id), settings.injectedMaxBytes, now)
-    const staged: MemorySnapshot = { notes, wiki: base.wiki, injected }
+    const staged: MemorySnapshot = { notes, wiki: base.wiki, injected, ...(base.settled === undefined ? {} : { settled: base.settled }) }
     await store.writeStaged(record.id, staged)
     await store.writeDiff(record.id, renderDiff(base, staged, [`# Dream ${record.id}: global memory`, '', `Preferences you stated in ${GLOBAL_MIN_WORKSPACES} or more workspaces become global and are loaded in every workspace. ${stats.rejected} proposed group${stats.rejected === 1 ? '' : 's'} did not pass the checks.`].join('\n')))
     record.stats = { llmCalls: model.calls, inputChars: model.inputChars, candidates: entries.length, quarantined: stats.rejected, added: stats.added, updated: stats.updated, merged: 0, dropped: retirement.retired, confirmed: 0, rejectedOps: stats.rejected }

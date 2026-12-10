@@ -19,6 +19,7 @@ import { registerCommand, type CommandRegistryLike } from './command.ts'
 import { AutoDreamer } from './auto.ts'
 import { Dreamer } from './dreamer.ts'
 import { isLlmLike, type LlmLike, type ModelChoice } from './llm.ts'
+import { MEMORY_API_PATH, MemoryDesk } from './reconcile.ts'
 import { MemoryStore } from './store.ts'
 import { SkillBook } from './skill-book.ts'
 import { registerTools } from './tools.ts'
@@ -287,6 +288,16 @@ export async function apply(ctx: Context, config: ResolvedConfig): Promise<void>
     auto.start()
     return () => { void auto.stop() }
   }, 'dreaming: automatic dreams')
+
+  // The Memory page in Settings (client.js) asks here, on DSH's `/api` channel, which only the owner can use.
+  const desk = new MemoryDesk(store, dreamer, copied)
+  ctx.inject(['connection' as never], (inner) => {
+    inner.effect(() => {
+      const registry = (inner.get('connection' as never) as { fetch?: { register(route: { path: string; methods: readonly 'POST'[]; requestBody: 'buffered'; fetch: (request: Request) => Promise<Response> }): () => unknown } } | undefined)?.fetch
+      const dispose = registry?.register({ path: MEMORY_API_PATH, methods: ['POST'], requestBody: 'buffered', fetch: (request) => desk.handle(request) })
+      return () => { dispose?.() }
+    }, 'dreaming: /api/dreaming.memory')
+  })
 
   const commands = ctx.get('commands' as never) as CommandRegistryLike | undefined
   if (commands !== undefined) {

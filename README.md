@@ -120,6 +120,12 @@ The result is staged as a new version with a readable diff. In automatic mode it
 
 </details>
 
+## Memory page
+
+Settings → **Memory** shows what dreaming keeps, for global memory or one project: the notes loaded into every chat there, the global notes it loads too, the notes kept for search, and the project's skills. You can filter notes, reword or forget one, and undo the last change.
+
+**Check for contradictions** asks the model, in one call, which loaded notes tell the agent opposite things (for example "never push unless asked" in a project and "merge and push when approved" from global memory). For each pair, keep one, keep both if they are about different situations, or merge them into one note. A global note that loses stops loading in that project only; "Load here again" brings it back. Every change is a new memory version: Undo on the page, or `/dream rollback` in that project, takes it back. A copy of another machine's memory (dsh-remote) is shown but not changed here.
+
 ## Commands
 
 ```text
@@ -288,6 +294,7 @@ pnpm install
 pnpm test            # vitest, with a fake model and fake session history
 pnpm run typecheck
 pnpm run build
+pnpm run smoke       # the Memory page in a real DSH, with headless Chrome
 ```
 
 Releases: bump `package.json`, push a `vX.Y.Z` tag, and the release workflow tests, attests and publishes to npm through trusted publishing.

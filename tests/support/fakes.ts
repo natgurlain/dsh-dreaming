@@ -8,16 +8,17 @@ import { CONSOLIDATE_SYSTEM, EXTRACT_SYSTEM, PROMOTE_SYSTEM, REWORK_SYSTEM, TIDY
 import { LEARN_SYSTEM, SKILL_SYSTEM } from '../../src/pipeline/skills.ts'
 import { GLOBAL_SYSTEM } from '../../src/pipeline/global.ts'
 import { SHARE_SYSTEM } from '../../src/pipeline/share.ts'
+import { CONFLICTS_SYSTEM } from '../../src/pipeline/conflicts.ts'
 
 export async function tempRoot(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'dsh-dreaming-'))
 }
 
-export type Pass = 'extract' | 'consolidate' | 'wiki' | 'promote' | 'tidy' | 'skills' | 'global' | 'rework' | 'learn' | 'share'
+export type Pass = 'extract' | 'consolidate' | 'wiki' | 'promote' | 'tidy' | 'skills' | 'global' | 'rework' | 'learn' | 'share' | 'conflicts'
 
-const SYSTEMS: Record<string, Pass> = { [EXTRACT_SYSTEM]: 'extract', [CONSOLIDATE_SYSTEM]: 'consolidate', [WIKI_SYSTEM]: 'wiki', [PROMOTE_SYSTEM]: 'promote', [TIDY_SYSTEM]: 'tidy', [SKILL_SYSTEM]: 'skills', [GLOBAL_SYSTEM]: 'global', [REWORK_SYSTEM]: 'rework', [LEARN_SYSTEM]: 'learn', [SHARE_SYSTEM]: 'share' }
+const SYSTEMS: Record<string, Pass> = { [EXTRACT_SYSTEM]: 'extract', [CONSOLIDATE_SYSTEM]: 'consolidate', [WIKI_SYSTEM]: 'wiki', [PROMOTE_SYSTEM]: 'promote', [TIDY_SYSTEM]: 'tidy', [SKILL_SYSTEM]: 'skills', [GLOBAL_SYSTEM]: 'global', [REWORK_SYSTEM]: 'rework', [LEARN_SYSTEM]: 'learn', [SHARE_SYSTEM]: 'share', [CONFLICTS_SYSTEM]: 'conflicts' }
 /** Answers for the passes a test does not care about: change nothing. */
-const NEUTRAL: Partial<Record<Pass, unknown>> = { tidy: { ops: [] }, skills: { skills: [] }, global: { groups: [] }, rework: { ops: [] }, learn: { skill: null, reason: 'nothing to learn' }, share: { skills: [] } }
+const NEUTRAL: Partial<Record<Pass, unknown>> = { tidy: { ops: [] }, skills: { skills: [] }, global: { groups: [] }, rework: { ops: [] }, learn: { skill: null, reason: 'nothing to learn' }, share: { skills: [] }, conflicts: { conflicts: [] } }
 
 /** A model that answers each pass with a handler, and counts calls. */
 export class FakeLlm implements LlmLike {

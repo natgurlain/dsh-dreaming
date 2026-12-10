@@ -1,0 +1,19 @@
+# The DSH the smoke test starts needs its parts' peers.
+autoInstallPeers: true
+
+# Only the smoke test runs a real DSH, which needs these packages' install scripts.
+allowBuilds:
+  '@deepseek-ai/dsh-subprocess-local': true
+  '@google/genai': true
+  esbuild: true
+  koffi: true
+  node-pty: true
+  protobufjs: true
+
+# The OpenTelemetry SDK's peer range requires an API below 1.10.0.
+overrides:
+  '@opentelemetry/api': 1.9.1
+
+# Pre-release @deepseek-ai packages need to be installable right after they are published.
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/*'

@@ -20,6 +20,7 @@ import type { LlmLike, ModelChoice } from './llm.ts'
 import type { SkillBook } from './skill-book.ts'
 import { learnSkill } from './pipeline/learn.ts'
 import { DreamModel } from './llm.ts'
+import { CONFLICTS_SYSTEM, conflictsPrompt, parseConflicts, type ConflictInput, type ConflictPair } from './pipeline/conflicts.ts'
 import { MAX_SHARE_CANDIDATES, parseVerdicts, SHARE_SYSTEM, sharePrompt, type ShareCandidate } from './pipeline/share.ts'
 import { runDream, type DreamDeps, type DreamRequest, type DreamSettings, type SessionQueryLike } from './pipeline/run.ts'
 
@@ -194,6 +195,72 @@ export class Dreamer {
     return done
   }
 
+  /** True while a dream runs for that memory: a change made now would be lost when it applies. */
+  busy(key: string): boolean {
+    for (const entry of this.running.values()) if (entry.storeKey === key) return true
+    return false
+  }
+
+  /**
+   * Change a memory by hand (the Memory page): recorded as a dream that is
+   * applied at once, so it becomes a new version `/dream rollback` undoes.
+   * @returns the new version.
+   */
+  async change(store: StoreRef, why: string, edit: (snapshot: MemorySnapshot) => MemorySnapshot): Promise<number> {
+    if (this.busy(store.key)) throw new Error('a dream is running for this memory; try again when it has finished')
+    const { snapshot } = await this.host.store.current(store.key)
+    const next = edit(snapshot)
+    const record = await this.host.store.createDream(store, why)
+    record.status = 'completed'
+    record.progress = `changed on the Memory page: ${why}`
+    await this.host.store.saveDream(record)
+    await this.host.store.writeStaged(record.id, next)
+    return (await this.apply(record.id)).version
+  }
+
+  /**
+   * Pairs of loaded notes that contradict each other, for one workspace
+   * (with the global notes it loads) or for global memory. One model call,
+   * recorded as a dream on that memory so its tokens are counted; it
+   * changes no notes.
+   */
+  async findConflicts(store: StoreRef, inputs: ConflictInput[]): Promise<ConflictPair[]> {
+    if (inputs.length < 2) return []
+    const deps = this.deps()
+    const record = await this.host.store.createDream(store, 'look for notes that contradict each other')
+    const controller = new AbortController()
+    const storeKey = `conflicts:${store.key}`
+    const work = async (): Promise<DreamRecord> => {
+      record.status = 'running'
+      record.progress = 'looking for notes that contradict each other'
+      await this.host.store.saveDream(record)
+      const { settings } = deps
+      const model = new DreamModel(deps.llm, deps.model, { ...settings.budget, deadline: Date.now() + settings.budget.maxMinutes * 60_000 }, controller.signal, settings.callTimeoutMs, settings.retryDelaysMs)
+      try {
+        found = await model.json(CONFLICTS_SYSTEM, conflictsPrompt(inputs), (value) => parseConflicts(value, inputs))
+        record.status = 'completed'
+        record.progress = found.length === 0 ? `checked ${inputs.length} notes; none contradict each other` : `found ${found.length} pair${found.length === 1 ? '' : 's'} of notes that contradict each other`
+        // Settled: there is no memory to apply.
+        record.outcome = 'applied'
+      } catch (error) {
+        record.status = controller.signal.aborted ? 'canceled' : 'failed'
+        record.progress = record.status
+        if (!controller.signal.aborted) record.error = error instanceof Error ? error.message : String(error)
+      } finally {
+        record.stats = { llmCalls: model.calls, inputChars: model.inputChars, candidates: 0, quarantined: 0, added: 0, updated: 0, merged: 0, dropped: 0, confirmed: 0, rejectedOps: 0, ...(model.retries > 0 ? { retries: model.retries } : {}) }
+        Object.assign(record, model.describe())
+      }
+      await this.host.store.saveDream(record)
+      return record
+    }
+    let found: ConflictPair[] = []
+    const done = work().finally(() => { this.running.delete(record.id) })
+    this.running.set(record.id, { controller, storeKey, done })
+    const settled = await done
+    if (settled.status !== 'completed') throw new Error(settled.error ?? `the check was ${settled.status}`)
+    return found
+  }
+
   /**
    * Merge dated candidates from old chats (the history import) into a store,
    * as one dream that is applied at once.
@@ -267,14 +334,16 @@ export class Dreamer {
    */
   contextFor(cwd: string | undefined): string {
     const globalSnapshot = this.snapshots.get('global')
-    const global = globalSnapshot === undefined ? '' : renderInjected({ ...globalSnapshot, injected: globalSnapshot.injected.filter((id) => { const note = globalSnapshot.notes.find((n) => n.id === id); return note !== undefined && fresh(note) }) })
-    let workspace = ''
     const key = cwd === undefined ? undefined : storeFor(cwd).key
     const snapshot = key === undefined ? undefined : this.snapshots.get(key)
+    // Global notes this workspace settled against on the Memory page.
+    const hidden = new Set(snapshot?.settled?.hiddenGlobal ?? [])
+    const global = globalSnapshot === undefined ? '' : renderInjected({ ...globalSnapshot, injected: globalSnapshot.injected.filter((id) => { const note = globalSnapshot.notes.find((n) => n.id === id); return note !== undefined && !hidden.has(id) && fresh(note) }) })
+    let workspace = ''
     if (snapshot !== undefined) {
       // A workspace note that a global note generalizes is loaded once, as the global one,
       // but only when the two really say the same thing: a project-specific detail stays.
-      const globals = (globalSnapshot?.notes ?? []).filter((note) => globalSnapshot?.injected.includes(note.id))
+      const globals = (globalSnapshot?.notes ?? []).filter((note) => globalSnapshot?.injected.includes(note.id) && !hidden.has(note.id))
       const byId = new Map(snapshot.notes.map((note) => [note.id, note]))
       const now = new Date().toISOString()
       const covered = (id: string): boolean => {

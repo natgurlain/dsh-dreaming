@@ -15,10 +15,13 @@ function fakeContext(services: Record<string, unknown>) {
     get: (name: string) => services[name],
     effect: (fn: () => () => void) => { disposers.push(fn()) },
     tools: { register: (tool: { name: string; execute: never }) => { tools.set(tool.name, tool); return () => tools.delete(tool.name) } },
+    inject: (_deps: string[], fn: (inner: unknown) => void) => { fn(ctx) },
   }
+  const routes = new Map<string, (request: Request) => Promise<Response>>()
+  services.connection = { fetch: { register: (route: { path: string; fetch: (request: Request) => Promise<Response> }) => { routes.set(route.path, route.fetch); return () => routes.delete(route.path) } } }
   services.commands = { register: (definition: { handler: Handler }) => { command = definition.handler; return () => { command = undefined } } }
   services.systemPrompt = { context: (entry: { text: typeof context }) => { context = entry.text; return () => { context = undefined } } }
-  return { ctx, tools, disposers, command: () => command as Handler, context: () => context as NonNullable<typeof context> }
+  return { ctx, tools, routes, disposers, command: () => command as Handler, context: () => context as NonNullable<typeof context> }
 }
 
 beforeEach(() => ev.reset())
@@ -59,6 +62,10 @@ describe('the plugin', () => {
     expect((await fake.command()({ rawInput: `diff ${id}`, ...agent })).text).toContain('Write commit messages in the imperative.')
     expect(fake.context()({ agent: { session: { header: { cwd: '/w' } } } })).toBe('')
     expect((await fake.command()({ rawInput: `apply ${id}`, ...agent })).text).toContain('is now v1')
+    // The Memory page reads the same memory.
+    const page = await fake.routes.get('/api/dreaming.memory')?.(new Request('http://x/api/dreaming.memory', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"op":"overview"}' }))
+    const overview = await page?.json() as { data: { stores: Array<{ cwd?: string; notes: number }> } }
+    expect(overview.data.stores.find((row) => row.cwd === '/w')?.notes).toBe(1)
     expect(fake.context()({ agent: { session: { header: { cwd: '/w' } } } })).toContain('Write commit messages in the imperative.')
     // The other process follows the memory on disk: at the latest with its regular check, when the change notice is lost.
     for (let i = 0; i < 2_500 && !other.context()({ agent: { session: { header: { cwd: '/w' } } } }).includes('imperative'); i++) await new Promise((r) => setTimeout(r, 10))
