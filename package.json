@@ -1,7 +1,7 @@
 {
   "name": "@natgurlain/dsh-dreaming",
   "description": "Dreaming for DeepSeek Harness: reviews past sessions between conversations and consolidates them into reviewed, versioned memory",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "author": "Nat Gurlain",
   "license": "MIT",
   "homepage": "https://github.com/natgurlain/dsh-dreaming#readme",
@@ -24,7 +24,7 @@
   "packageManager": "pnpm@11.7.0",
   "engines": {
     "node": ">=24.9.0",
-    "dsh": "^0.2.2-rc.1 || >=0.2.3-alpha.4 <0.3.0-0"
+    "dsh": ">=0.2.2-rc.1 <0.4.0-0"
   },
   "dsh": {
     "manifestVersion": 1,
