@@ -71,6 +71,8 @@ export interface Settled {
   kept?: string[]
   /** Global notes this workspace does not load, because one of its own notes says otherwise. */
   hiddenGlobal?: string[]
+  /** What each of those notes said then; one that says something else now is loaded again. */
+  hiddenTexts?: Record<string, string>
 }
 
 /** A memory store: `global` or one workspace. */

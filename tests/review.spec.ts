@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { Dreamer } from '../src/dreamer.ts'
 import { lastActivity } from '../src/host.ts'
-import { applyGroups, linkKey, retireGlobal } from '../src/pipeline/global.ts'
+import { applyGroups, linkKey, pickEntries, retireGlobal } from '../src/pipeline/global.ts'
 import type { DreamSettings } from '../src/pipeline/run.ts'
 import { skillSources } from '../src/pipeline/skills.ts'
 import { SINGLE_SESSION_SLOTS } from '../src/pipeline/consolidate.ts'
@@ -47,6 +47,27 @@ describe('global memory', () => {
     const first = applyGroups(group, entries, [], NOW, () => 'g1')
     const again = applyGroups({ groups: [{ notes: ['w1:a1', 'w2:b1'], text: 'Reworded by the model today.' }] }, entries, first.notes, '2026-11-27T12:00:00.000Z', () => 'g2')
     expect(again.notes).toEqual(first.notes)
+  })
+
+  it('never lets a group that only shares a note take over another rule', () => {
+    const more = [...entries, { store: 'ws-c', note: note('c1', { text: 'Short answers' }), ref: 'w3:c1' }, { store: 'ws-d', note: note('d1', { text: 'Be brief' }), ref: 'w4:d1' }]
+    const honest = applyGroups({ groups: [{ notes: ['w1:a1', 'w2:b1'], text: 'Give honest, evidence-based critique rather than validation.' }] }, more, [], NOW, () => 'g1').notes
+    // b1 also backs a rule about length: it becomes a note of its own.
+    const both = applyGroups({ groups: [{ notes: ['w2:b1', 'w3:c1', 'w4:d1'], text: 'Keep output tight and fast: short verdicts, no exhaustive audits.' }] }, more, honest, NOW, () => 'g2')
+    expect(both).toMatchObject({ added: 1, updated: 0 })
+    expect(both.notes.map((n) => [n.id, n.text.slice(0, 11)])).toEqual([['g1', 'Give honest'], ['g2', 'Keep output']])
+    expect(both.notes[0]!.derivedFrom).toHaveLength(2)
+    // The same rule with one more project is refined in place.
+    const refined = applyGroups({ groups: [{ notes: ['w1:a1', 'w2:b1', 'w3:c1'], text: 'Give honest, evidence-based critique with concrete weaknesses.' }] }, more, both.notes, NOW, () => 'g3')
+    expect(refined).toMatchObject({ added: 0, updated: 1 })
+    expect(refined.notes[0]).toMatchObject({ id: 'g1', text: 'Give honest, evidence-based critique with concrete weaknesses.' })
+    expect(refined.notes[0]!.derivedFrom).toHaveLength(3)
+  })
+
+  it('shows the model notes of every workspace when they do not all fit, the loaded ones first', () => {
+    const of = (store: string, count: number) => Array.from({ length: count }, (_, i) => ({ store, note: note(`${store}-${i}`), ref: `${store}:${i}` }))
+    expect(pickEntries([of('a', 50), of('b', 1), of('c', 3)], 6).map((entry) => entry.ref)).toEqual(['a:0', 'b:0', 'c:0', 'a:1', 'c:1', 'a:2'])
+    expect(pickEntries([], 6)).toEqual([])
   })
 
   it('retires a global note once its workspace notes are gone, and follows merges', () => {

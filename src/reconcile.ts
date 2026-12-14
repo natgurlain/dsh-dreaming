@@ -12,7 +12,8 @@
 
 import type { Dreamer } from './dreamer.ts'
 import type { MemoryStore } from './store.ts'
-import type { MemorySnapshot, Note, Settled, StoreRef } from './types.ts'
+import { hide, hiddenGlobals, settle, unhide } from './settled.ts'
+import type { MemorySnapshot, Note, StoreRef } from './types.ts'
 import type { ConflictInput, ConflictPair } from './pipeline/conflicts.ts'
 
 export const MEMORY_API_PATH = '/api/dreaming.memory'
@@ -45,7 +46,7 @@ export interface ReconcileSummary {
   failed: Array<{ name: string; error: string }>
 }
 
-const RISKY = /\b(upload|submi(t|ssion)|deploy|publish|releas|delet|drop|wipe|spend|pay|purchas|trad(e|ing)|transfer|live|production|prod\b|credential|secret|money|capital|order)/i
+const RISKY = /\b(upload|submi(t|ssion)|merg(?=e|ing)|deploy|publish|releas|delet|drop|wipe|spend|pay|purchas|trad(e|ing)|transfer|live|production|prod\b|credential|secret|money|capital|order)/i
 const LIMIT = /\b(never|do not|don't|must not|not allowed|without (the )?(explicit |written )?(user'?s? |operator'?s? )?(approval|permission|confirmation|go-ahead|sign-off)|until (the )?(user|operator) (approves|confirms|says))/i
 
 /** The note stops or gates a risky, outward or irreversible step (uploading, deploying, deleting, spending, live systems). */
@@ -53,14 +54,32 @@ export function guards(text: string): boolean {
   return LIMIT.test(text) && RISKY.test(text)
 }
 
+const WAIVES = /\b(autonomous(ly)?|(never|do not|don't|no need to|without) (ask|wait|paus|requir|need|request)\w*|no (per-\w+ )?(approval|permission|confirmation)|without (further |my |user |per-\w+ )?(approval|permission|confirmation))/i
+
+/** The risky steps a note names, by word stem. */
+const steps = (text: string): Set<string> => new Set([...text.matchAll(new RegExp(RISKY.source, 'gi'))].map((match) => (match[1] as string).toLowerCase()))
+
+/** The user said, in this note, that the very step the guard gates needs no asking here. */
+function waives(note: Note | undefined, guard: string): boolean {
+  if (note === undefined || note.trust !== 'user' || !WAIVES.test(note.text)) return false
+  const gated = steps(guard)
+  return [...steps(note.text)].some((step) => gated.has(step))
+}
+
 /**
  * Which note of a contradicting pair wins, without asking: in a project, its
- * own note wins over a global one (the global note stays everywhere else);
+ * own note wins over a global one (the global note stays everywhere else),
+ * except that a global guard on a risky step stays beside it unless the user
+ * waived that very step there;
  * within one memory, the note confirmed most recently wins, as a later
  * correction replaces an earlier one.
  */
 export function winner(a: { ref: string; note?: Note }, b: { ref: string; note?: Note }): 'a' | 'b' | 'both' {
-  if (a.ref.startsWith('g:') !== b.ref.startsWith('g:')) return a.ref.startsWith('g:') ? 'b' : 'a'
+  if (a.ref.startsWith('g:') !== b.ref.startsWith('g:')) {
+    const [own, global, side] = a.ref.startsWith('g:') ? [b.note, a.note, 'b' as const] : [a.note, b.note, 'a' as const]
+    const text = global?.text ?? ''
+    return guards(text) && !waives(own, text) ? 'both' : side
+  }
   // A note that guards a risky step is an exception to a broader note, never replaced by it.
   const guardA = guards(a.note?.text ?? '')
   if (guardA !== guards(b.note?.text ?? '')) return 'both'
@@ -79,16 +98,6 @@ export function storeLabel(ref: StoreRef): { name: string; host?: string } {
 }
 
 const pairKey = (a: string, b: string): string => [a, b].sort().join('|')
-
-function settle(snapshot: MemorySnapshot, change: (settled: Settled) => Settled): MemorySnapshot {
-  const next = change({ ...snapshot.settled })
-  const clean: Settled = {
-    ...(next.kept !== undefined && next.kept.length > 0 ? { kept: [...new Set(next.kept)] } : {}),
-    ...(next.hiddenGlobal !== undefined && next.hiddenGlobal.length > 0 ? { hiddenGlobal: [...new Set(next.hiddenGlobal)] } : {}),
-  }
-  const { settled: _old, ...rest } = snapshot
-  return Object.keys(clean).length === 0 ? rest : { ...rest, settled: clean }
-}
 
 function dropNotes(snapshot: MemorySnapshot, ids: ReadonlySet<string>): MemorySnapshot {
   return { ...snapshot, notes: snapshot.notes.filter((note) => !ids.has(note.id)), injected: snapshot.injected.filter((id) => !ids.has(id)) }
@@ -141,7 +150,7 @@ export class MemoryDesk {
   /** Saved pairs whose notes are still there and that the user has not settled. */
   private openPairs(pairs: readonly ConflictPair[], snapshot: MemorySnapshot, global: MemorySnapshot | undefined): ConflictPair[] {
     const kept = new Set(snapshot.settled?.kept ?? [])
-    const hidden = new Set(snapshot.settled?.hiddenGlobal ?? [])
+    const hidden = hiddenGlobals(snapshot.settled, global?.notes ?? [])
     const exists = (ref: string): boolean => ref.startsWith('g:')
       ? global?.notes.some((note) => note.id === ref.slice(2)) === true && !hidden.has(ref.slice(2))
       : snapshot.notes.some((note) => note.id === ref)
@@ -154,7 +163,7 @@ export class MemoryDesk {
     const { version, snapshot } = await this.dreamer.memory(ref.key)
     const global = await this.globalSnapshot(ref)
     const loaded = new Set(snapshot.injected)
-    const hidden = new Set(snapshot.settled?.hiddenGlobal ?? [])
+    const hidden = hiddenGlobals(snapshot.settled, global?.notes ?? [])
     const noteRow = (note: Note): Record<string, unknown> => ({
       id: note.id, text: note.text, kind: note.kind, trust: note.trust, loaded: loaded.has(note.id),
       firstSeen: note.firstSeen, lastConfirmed: note.lastConfirmed, sources: note.sources.length,
@@ -183,7 +192,7 @@ export class MemoryDesk {
     const ref = await this.ref(key)
     const { version, snapshot } = await this.dreamer.memory(ref.key)
     const global = await this.globalSnapshot(ref)
-    const hidden = new Set(snapshot.settled?.hiddenGlobal ?? [])
+    const hidden = hiddenGlobals(snapshot.settled, global?.notes ?? [])
     const inputs: ConflictInput[] = [
       ...snapshot.notes.filter((note) => snapshot.injected.includes(note.id)).map((note) => ({ ref: note.id, note, global: false })),
       ...(global?.notes ?? []).filter((note) => global?.injected.includes(note.id) === true && !hidden.has(note.id)).map((note) => ({ ref: `g:${note.id}`, note, global: true })),
@@ -215,6 +224,7 @@ export class MemoryDesk {
     for (const ref of refs) {
       if (stop()) break
       if (this.dreamer.busy(ref.key)) continue
+      if (ref.key !== 'global') await this.revisit(ref)
       const { version, snapshot } = await this.dreamer.memory(ref.key)
       if (snapshot.injected.length === 0) continue
       const saved = await this.store.readStoreFile<SavedCheck | undefined>(ref.key, CONFLICTS_FILE, undefined)
@@ -231,6 +241,46 @@ export class MemoryDesk {
       }
     }
     return summary
+  }
+
+  /**
+   * Load global notes again that this memory put aside by rule but would not
+   * now: the note has been reworded since, or it guards a risky step. What the
+   * user put aside on the page stays, until the note says something else.
+   */
+  private async revisit(ref: StoreRef): Promise<void> {
+    const { snapshot } = await this.store.current(ref.key)
+    const aside = snapshot.settled?.hiddenGlobal ?? []
+    if (aside.length === 0) return
+    const global = await this.globalSnapshot(ref)
+    const log = await this.store.readStoreFile<AutoSettlement[]>(ref.key, SETTLED_FILE, [])
+    const kept: string[] = []
+    const texts: Record<string, string> = {}
+    const back = aside.filter((id) => {
+      const note = global?.notes.find((entry) => entry.id === id)
+      if (note === undefined) return false
+      const entry = log.find((item) => item.removed === `g:${id}`)
+      const then = snapshot.settled?.hiddenTexts?.[id] ?? entry?.removedText
+      if (then !== undefined && then !== note.text) return true
+      if (entry !== undefined) {
+        const own = snapshot.notes.find((item) => item.id === entry.kept)
+        if (own !== undefined && winner({ ref: entry.kept, note: own }, { ref: entry.removed, note }) === 'both') {
+          kept.push(pairKey(entry.a, entry.b))
+          return true
+        }
+      }
+      // Put aside before the text was kept with the id.
+      texts[id] = note.text
+      return false
+    })
+    const missing = Object.keys(texts).some((id) => snapshot.settled?.hiddenTexts?.[id] === undefined)
+    if (back.length === 0 && !missing) return
+    const why = back.length === 0 ? 'noted what the global notes put aside here say' : `loads ${back.length} global note${back.length === 1 ? '' : 's'} again that had been put aside here`
+    await this.dreamer.change(ref, why, (current) => settle(current, (s) => {
+      const next = back.reduce((all, id) => unhide(all, id), s)
+      return { ...next, kept: [...(next.kept ?? []), ...kept], hiddenTexts: { ...texts, ...next.hiddenTexts } }
+    }))
+    if (back.length > 0) await this.store.writeStoreFile(ref.key, SETTLED_FILE, log.filter((item) => !back.some((id) => item.removed === `g:${id}`)))
   }
 
   /** Settle every open pair of one memory by `winner`, as one new version. */
@@ -253,7 +303,7 @@ export class MemoryDesk {
       const a = find(pair.a)
       const b = find(pair.b)
       // An earlier pair already removed one of them.
-      const hiddenNow = (id: string): boolean => id.startsWith('g:') && next.settled?.hiddenGlobal?.includes(id.slice(2)) === true
+      const hiddenNow = (id: string): boolean => id.startsWith('g:') && hiddenGlobals(next.settled, global?.notes ?? []).has(id.slice(2))
       if (a === undefined || b === undefined || hiddenNow(pair.a) || hiddenNow(pair.b)) continue
       const side = winner({ ref: pair.a, note: a }, { ref: pair.b, note: b })
       if (side === 'both') {
@@ -264,7 +314,7 @@ export class MemoryDesk {
       }
       const [keptRef, keptNote, lostRef, lostNote] = side === 'a' ? [pair.a, a, pair.b, b] : [pair.b, b, pair.a, a]
       if (lostRef.startsWith('g:')) {
-        next = settle(next, (s) => ({ ...s, hiddenGlobal: [...(s.hiddenGlobal ?? []), lostRef.slice(2)] }))
+        next = settle(next, (s) => hide(s, lostNote))
       } else {
         next = dropNotes(next, new Set([lostRef]))
         if (isGlobalStore) stones.push(lostNote)
@@ -292,7 +342,7 @@ export class MemoryDesk {
     const entry = log.find((item) => item.at === body.at && item.removed === body.removed)
     if (entry === undefined) throw new Error('that change is no longer listed')
     await this.dreamer.change(ref, `put back note ${entry.removed.replace(/^g:/, 'global ')}, which a contradiction check had removed`, (current) => {
-      let next = settle(current, (s) => ({ ...s, kept: [...(s.kept ?? []), pairKey(entry.a, entry.b)], ...(entry.removed.startsWith('g:') ? { hiddenGlobal: (s.hiddenGlobal ?? []).filter((id) => id !== entry.removed.slice(2)) } : {}) }))
+      let next = settle(current, (s) => ({ ...(entry.removed.startsWith('g:') ? unhide(s, entry.removed.slice(2)) : s), kept: [...(s.kept ?? []), pairKey(entry.a, entry.b)] }))
       if (entry.note !== undefined && !next.notes.some((note) => note.id === entry.removed)) {
         next = { ...next, notes: [...next.notes, entry.note], injected: entry.wasLoaded === true ? [...next.injected, entry.removed] : next.injected }
       }
@@ -315,13 +365,16 @@ export class MemoryDesk {
     this.guard()
     const ref = await this.ref(body.key)
     const { a, b, choice } = body
+    const global = await this.globalSnapshot(ref)
     if (typeof a !== 'string' || typeof b !== 'string' || a === b) throw new Error('a pair of notes is missing')
     const isGlobalStore = ref.key === 'global'
     const stones: Note[] = []
     const lose = async (snapshot: MemorySnapshot, id: string): Promise<MemorySnapshot> => {
       if (id.startsWith('g:')) {
         if (isGlobalStore) throw new Error('bad note id')
-        return settle(snapshot, (s) => ({ ...s, hiddenGlobal: [...(s.hiddenGlobal ?? []), id.slice(2)] }))
+        const note = global?.notes.find((entry) => entry.id === id.slice(2))
+        if (note === undefined) throw new Error(`no global note ${id.slice(2)}`)
+        return settle(snapshot, (s) => hide(s, note))
       }
       if (isGlobalStore) stones.push(...snapshot.notes.filter((note) => note.id === id))
       if (!snapshot.notes.some((note) => note.id === id)) throw new Error(`no note ${id}`)
@@ -383,7 +436,7 @@ export class MemoryDesk {
     const ref = await this.ref(body.key)
     const id = body.id
     if (typeof id !== 'string' || ref.key === 'global') throw new Error('note id is missing')
-    await this.dreamer.change(ref, `this project loads global note ${id} again`, (current) => settle(current, (s) => ({ ...s, hiddenGlobal: (s.hiddenGlobal ?? []).filter((entry) => entry !== id) })))
+    await this.dreamer.change(ref, `this project loads global note ${id} again`, (current) => settle(current, (s) => unhide(s, id)))
     return this.detail(ref.key)
   }
 
@@ -436,7 +489,7 @@ export function renderReconcile(summary: ReconcileSummary): string[] {
   const lines: string[] = []
   const count = summary.settled.reduce((sum, entry) => sum + entry.entries.length, 0)
   if (count > 0) {
-    lines.push(`Contradictions settled (${count}), checked in ${summary.checked} memor${summary.checked === 1 ? 'y' : 'ies'}. A project's own note wins over a global one there; otherwise the newer note wins. Settings → Memory takes any of them back.`, '')
+    lines.push(`Contradictions settled (${count}), checked in ${summary.checked} memor${summary.checked === 1 ? 'y' : 'ies'}. A project's own note wins over a global one there, unless the global one guards a risky step; otherwise the newer note wins. Settings → Memory takes any of them back.`, '')
     for (const { name, entries } of summary.settled) {
       for (const entry of entries) {
         lines.push(`- **${name}**: kept "${entry.keptText}"`, `  - ${entry.removed.startsWith('g:') ? 'no longer loaded here (global)' : 'removed'}: "${entry.removedText}"`)

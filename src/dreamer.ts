@@ -13,6 +13,7 @@ import type { Candidate, DreamRecord, MemorySnapshot, StoreRef } from './types.t
 import { runGlobalDream } from './pipeline/global.ts'
 import { chooseInjected, fresh, overlap } from './pipeline/consolidate.ts'
 import type { Note } from './types.ts'
+import { hiddenGlobals } from './settled.ts'
 
 /** Word overlap above which a global note stands in for a workspace note it came from. */
 export const GLOBAL_COVER_OVERLAP = 0.3
@@ -337,7 +338,7 @@ export class Dreamer {
     const key = cwd === undefined ? undefined : storeFor(cwd).key
     const snapshot = key === undefined ? undefined : this.snapshots.get(key)
     // Global notes this workspace settled against on the Memory page.
-    const hidden = new Set(snapshot?.settled?.hiddenGlobal ?? [])
+    const hidden = hiddenGlobals(snapshot?.settled, globalSnapshot?.notes ?? [])
     const global = globalSnapshot === undefined ? '' : renderInjected({ ...globalSnapshot, injected: globalSnapshot.injected.filter((id) => { const note = globalSnapshot.notes.find((n) => n.id === id); return note !== undefined && !hidden.has(id) && fresh(note) }) })
     let workspace = ''
     if (snapshot !== undefined) {

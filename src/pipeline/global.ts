@@ -21,7 +21,12 @@ import { renderDiff } from './wiki.ts'
 
 /** A preference must appear in this many workspaces to become global. */
 export const GLOBAL_MIN_WORKSPACES = 2
-const MAX_INPUT_NOTES = 200
+const MAX_INPUT_NOTES = 300
+
+/** A group that shares notes with a global note is about the same rule from this much common wording on. */
+const SAME_RULE_OVERLAP = 0.15
+/** From here on the new wording is a refinement of the old one, and may replace it. */
+const REWORD_OVERLAP = 0.3
 
 export const GLOBAL_SYSTEM = `You find preferences a user holds across projects. You get notes from several workspaces, each id prefixed with its workspace number (w1:, w2:, ...). Group notes from DIFFERENT workspaces that express the same standing preference, correction or pitfall, and write one general rule for each group that holds in any workspace. Leave out anything project-specific (paths, project names, stack details). Only cite ids from the input.
 
@@ -38,6 +43,42 @@ type Link = { store: string; note: string }
 /** A stable key for a set of workspace notes. */
 export function linkKey(links: readonly Link[]): string[] {
   return links.map((link) => `${link.store}:${link.note}`).sort()
+}
+
+/**
+ * The notes the model sees, when there are more than fit: a few from every
+ * workspace, most useful first (those loaded into its sessions, in order),
+ * rather than all of the first workspaces and none of the others.
+ */
+export function pickEntries(workspaces: ReadonlyArray<readonly Entry[]>, limit: number = MAX_INPUT_NOTES): Entry[] {
+  const picked: Entry[] = []
+  const longest = Math.max(0, ...workspaces.map((entries) => entries.length))
+  for (let rank = 0; rank < longest && picked.length < limit; rank++) {
+    for (const entries of workspaces) {
+      const entry = entries[rank]
+      if (entry !== undefined && picked.length < limit) picked.push(entry)
+    }
+  }
+  return picked
+}
+
+/**
+ * The global note a group restates, if any. Sharing a note is not enough: one
+ * project note can back two different rules, and a group that took over the
+ * text of a note it merely touched would erase the rule written there.
+ */
+function sameRule(notes: readonly Note[], keys: readonly string[], text: string): { note: Note; news: boolean; reword: boolean } | undefined {
+  let best: { note: Note; news: boolean; reword: boolean; score: number } | undefined
+  for (const note of notes) {
+    const known = new Set(linkKey(note.derivedFrom ?? []))
+    const shared = keys.filter((key) => known.has(key)).length
+    const alike = overlap(note.text, text)
+    const sameNotes = shared === keys.length && shared === known.size
+    const same = alike >= DUPLICATE_OVERLAP || sameNotes || (shared > 0 && alike >= REWORD_OVERLAP) || (shared * 2 >= keys.length && alike >= SAME_RULE_OVERLAP)
+    const score = alike + (sameNotes ? 1 : 0)
+    if (same && (best === undefined || score > best.score)) best = { note, news: shared < keys.length, reword: alike >= REWORD_OVERLAP, score }
+  }
+  return best
 }
 
 /**
@@ -65,12 +106,12 @@ export function applyGroups(value: unknown, entries: readonly Entry[], base: rea
     const keys = linkKey(derivedFrom)
     if (tombstones.some((stone) => keys.every((key) => stone.includes(key)))) { rejected += 1; continue }
     const sources = valid.flatMap((member) => member.note.sources)
-    const existing = notes.find((note) => overlap(note.text, text) >= DUPLICATE_OVERLAP || note.derivedFrom?.some((link) => derivedFrom.some((other) => other.store === link.store && other.note === link.note)))
-    if (existing !== undefined) {
-      const known = new Set(linkKey(existing.derivedFrom ?? []))
+    const match = sameRule(notes, keys, text)
+    if (match !== undefined) {
       // The same notes grouped again is not news: keep the text, so memory does not churn daily.
-      if (keys.every((key) => known.has(key))) continue
-      existing.text = text
+      if (!match.news) continue
+      const existing = match.note
+      if (match.reword) existing.text = text
       existing.lastConfirmed = now
       existing.sources = [...existing.sources, ...sources].filter((source, i, all) => all.findIndex((other) => other.sessionId === source.sessionId) === i)
       existing.derivedFrom = [...(existing.derivedFrom ?? []), ...derivedFrom].filter((link, i, all) => all.findIndex((other) => other.store === link.store && other.note === link.note) === i)
@@ -115,6 +156,7 @@ export async function runGlobalDream(deps: { store: MemoryStore; llm: LlmLike; m
   try {
     const base = await store.readVersion('global', record.baseVersion)
     const entries: Entry[] = []
+    const byWorkspace: Entry[][] = []
     const workspaces = new Map<string, readonly Note[]>()
     let index = 0
     for (const ref of await store.stores()) {
@@ -124,9 +166,13 @@ export async function runGlobalDream(deps: { store: MemoryStore; llm: LlmLike; m
       // A note that did not help when loaded is not worth loading everywhere.
       const usable = snapshot.notes.filter((note) => note.unhelpful !== true)
       workspaces.set(ref.key, usable)
-      for (const note of usable) {
-        if (note.trust === 'user' && INJECT_KINDS.includes(note.kind)) entries.push({ store: ref.key, note, ref: `w${index}:${note.id}` })
-      }
+      const loaded = new Map(snapshot.injected.map((id, rank) => [id, rank]))
+      const own = usable
+        .filter((note) => note.trust === 'user' && INJECT_KINDS.includes(note.kind))
+        .sort((a, b) => (loaded.get(a.id) ?? Infinity) - (loaded.get(b.id) ?? Infinity) || 0)
+        .map((note): Entry => ({ store: ref.key, note, ref: `w${index}:${note.id}` }))
+      entries.push(...own)
+      byWorkspace.push(own)
     }
     const retirement = retireGlobal(base.notes, workspaces)
     let notes = retirement.notes
@@ -135,7 +181,7 @@ export async function runGlobalDream(deps: { store: MemoryStore; llm: LlmLike; m
     if (new Set(entries.map((entry) => entry.store)).size >= GLOBAL_MIN_WORKSPACES) {
       record.progress = 'looking for preferences shared across workspaces'
       await store.saveDream(record)
-      const user = globalPrompt(entries.slice(0, MAX_INPUT_NOTES))
+      const user = globalPrompt(pickEntries(byWorkspace))
       const result = await model.json(GLOBAL_SYSTEM, user, (value) => applyGroups(value, entries, notes, now, undefined, tombstones))
       notes = result.notes
       stats = result

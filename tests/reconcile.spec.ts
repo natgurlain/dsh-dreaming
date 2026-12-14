@@ -159,6 +159,15 @@ describe('the automatic pass', () => {
     expect(winner({ ref: 'n-1', note: guard }, { ref: 'n-2', note: broad })).toBe('both')
   })
 
+  it('keeps a global guard beside a project note, unless the user waived that very step there', () => {
+    const guard = { ref: 'g:n-1', note: note('n-1', 'Do work on a branch, and merge only the exact commit the user approved, never a newer head.') }
+    const side = (text: string, extra = {}) => winner({ ref: 'n-2', note: note('n-2', text, extra) }, guard)
+    expect(side('Commit and push finished work without waiting to be asked.')).toBe('both')
+    expect(side('Open pull requests ready for review, never as drafts: the user cannot merge drafts.')).toBe('both')
+    expect(side('Merge PRs autonomously once the critic passes; never ask for per-merge approval.')).toBe('a')
+    expect(side('Merge PRs autonomously once the critic passes; never ask for per-merge approval.', { trust: 'inferred' })).toBe('both')
+  })
+
   it('keeps both notes of a pair when one guards a risky step, without flagging it again', async () => {
     await seed(W, { notes: [note('n-a', 'Never deploy to production without explicit approval.'), note('n-c', 'Work straight through without pausing.', { lastConfirmed: LATER })], wiki: [], injected: ['n-a', 'n-c'] })
     answer = (user) => user.includes('"n-a"') ? { conflicts: [{ a: 'n-a', b: 'n-c', why: 'Whether to stop.' }] } : { conflicts: [] }
@@ -185,6 +194,40 @@ describe('the automatic pass', () => {
     const report = renderReconcile(summary).join('\n')
     expect(report).toContain('Contradictions settled (2)')
     expect(report).toContain('removed: "Draft a plan and wait for approval."')
+  })
+
+  it('loads a global note again once it says something else', async () => {
+    await desk.reconcileAll()
+    expect(dreamer.contextFor('/Users/me/code/leitro')).not.toContain('Always commit')
+    const { snapshot } = await store.current(G.key)
+    await seed(G, { ...snapshot, notes: snapshot.notes.map((n) => n.id === 'n-g1' ? { ...n, text: 'Keep commits small.' } : n) })
+    // At once, before any check runs.
+    expect(dreamer.contextFor('/Users/me/code/leitro')).toContain('Keep commits small')
+    answer = () => ({ conflicts: [] })
+    await desk.reconcileAll()
+    expect((await store.current(W.key)).snapshot.settled?.hiddenGlobal).toBeUndefined()
+    expect((await post({ op: 'detail', key: W.key })).data.autoSettled.map((e: { removed: string }) => e.removed)).toEqual(['n-b'])
+  })
+
+  it('takes back what earlier versions put aside and would not put aside now', async () => {
+    // 0.7.x kept only the id, and hid a global guard behind any project note.
+    const rule = 'Merge only the exact commit the user approved, never a newer head.'
+    await seed(G, { notes: [note('n-g1', rule), note('n-g2', 'Report in plain sentences.'), note('n-g3', 'Use cheap models.')], wiki: [], injected: ['n-g1', 'n-g2', 'n-g3'] })
+    await seed(W, { notes: [note('n-a', 'Commit and push as you go.')], wiki: [], injected: ['n-a'], settled: { hiddenGlobal: ['n-g1', 'n-g2', 'n-g3'] } })
+    const entry = { at: LATER, a: 'n-a', why: '', kept: 'n-a', keptText: '' }
+    await store.writeStoreFile(W.key, 'settled.json', [{ ...entry, b: 'g:n-g1', removed: 'g:n-g1', removedText: rule }, { ...entry, b: 'g:n-g2', removed: 'g:n-g2', removedText: 'Post progress updates.' }])
+    answer = () => ({ conflicts: [{ a: 'n-a', b: 'g:n-g1', why: 'Whether to push.' }] })
+    expect((await desk.reconcileAll()).settled).toEqual([])
+    const { snapshot } = await store.current(W.key)
+    // n-g3 was put aside by the user: it stays, now with its text.
+    expect(snapshot.settled).toEqual({ kept: ['g:n-g1|n-a'], hiddenGlobal: ['n-g3'], hiddenTexts: { 'n-g3': 'Use cheap models.' } })
+    const block = dreamer.contextFor('/Users/me/code/leitro')
+    expect(block).toContain('exact commit')
+    expect(block).toContain('plain sentences')
+    expect(block).not.toContain('cheap models')
+    const version = await store.head(W.key)
+    await desk.reconcileAll()
+    expect(await store.head(W.key)).toBe(version)
   })
 
   it('Undo on one settlement puts the note back where it was and keeps the pair from coming back', async () => {

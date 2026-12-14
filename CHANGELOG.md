@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0
+
+- **A global rule that guards a risky step is no longer put aside by a project's note.** Merging counts as a risky step now, next to deploying, deleting, spending and the rest. A project's own note still wins over any other global note, and over a guard only when the user said in that project that the very step needs no asking. Until now any project note won, so a rule such as "merge only the commit the user approved" stopped loading in projects that merely said "commit and push as you go".
+- **A global note put aside in a project comes back when it says something else.** Only its id was kept, so a note that had been reworded into a different rule stayed hidden. What it said is now kept with the id. The next automatic check brings back what earlier versions put aside and this one would not; what you put aside on the Memory page stays.
+- **Global rules no longer overwrite each other.** A new rule replaced the text of any global note it shared one project note with, so rules turned into other rules and were lost. A rule now has to say much the same thing, or rest on the same notes, to refine an existing one; otherwise it becomes a note of its own.
+- **Every project counts towards global memory.** With more than 200 notes, only those of the first projects (by folder key) were compared. The model now sees up to 300, shared out over all projects, the notes loaded into their chats first.
+
+## 0.7.2, 0.7.3
+
+- Works with DSH 0.3.x. The README links the other plugins.
+
 ## 0.7.1
 
 - **A note that guards a risky step is never settled away.** When one note of a pair forbids or gates uploading, deploying, deleting, spending, trading or changing live systems without approval, and the other is a broader "work without pausing", the automatic pass keeps both (the first is an exception) and does not flag the pair again. Before, the newer broad note won and the safety rule was removed. The check's model is told the same.
